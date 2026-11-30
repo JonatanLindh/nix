@@ -9,7 +9,7 @@ let
 
   # Keys trusted when verifying commit signatures
   allowedSigners = pkgs.writeText "allowed_signers" (
-    lib.concatMapStrings (key: "${email} ${key}\n") (lib.attrValues (import ../../ssh-keys.nix))
+    lib.concatMapStrings (keys: "${email} ${keys.user}\n") (lib.attrValues (import ../../ssh-keys.nix))
   );
 in
 {

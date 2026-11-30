@@ -1,9 +1,10 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 {
 
   imports = [
     ./jonatan.nix
     ./krb5.nix
+    ./secrets.nix
   ];
 
   nix = {
@@ -136,6 +137,13 @@
       extraArgs = "--keep-since 7d --keep 5";
     };
   };
+
+  # Trust my machines' host keys up front (no first-connection prompt), and
+  # notice when one changes
+  programs.ssh.knownHosts = lib.mapAttrs (host: keys: {
+    hostNames = [ host ];
+    publicKey = keys.host;
+  }) (import ../../ssh-keys.nix);
 
   environment.systemPackages = with pkgs; [
     btop

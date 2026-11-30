@@ -20,7 +20,7 @@
     shell = pkgs.fish;
 
     # Allow to SSH from any host to any host
-    openssh.authorizedKeys.keys = lib.mapAttrsToList (host: key: "${key} ${host}") (
+    openssh.authorizedKeys.keys = lib.mapAttrsToList (host: keys: "${keys.user} ${host}") (
       import ../../ssh-keys.nix
     );
   };

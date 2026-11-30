@@ -36,6 +36,10 @@ jobs:
           nix build nixpkgs#just --out-link "$RUNNER_TEMP/just"
           PATH="$RUNNER_TEMP/just/bin:$PATH" .github/scripts/checks.py --validate
 
+      # .sops.yaml and the secrets' recipients match secrets/recipients.nix
+      - name: Check sops recipients
+        run: .github/scripts/check-sops.sh
+
       - name: Evaluate hosts
         id: eval
         run: .github/scripts/eval-hosts.sh

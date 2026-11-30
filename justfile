@@ -5,11 +5,13 @@ default:
 # Evaluate both hosts and check their Hyprland configs (same check as CI); skipped if these contents already passed
 check:
     @.github/scripts/checks.py --validate
+    @.github/scripts/check-sops.sh
     .github/scripts/eval-hosts.sh
 
 # Evaluate both hosts even if these contents already passed
 recheck:
     @.github/scripts/checks.py --validate
+    @.github/scripts/check-sops.sh
     .github/scripts/eval-hosts.sh --force
 
 # Check, then push (jj does not run git hooks, so use this instead of `jj git push`)
@@ -27,6 +29,10 @@ switch:
 # Build and switch, offloading builds to the remote builders in /etc/nix/machines
 switch-remote:
     nh os switch --builders "@/etc/nix/machines"
+
+# Regenerate .sops.yaml from secrets/recipients.nix
+sops-config:
+    nix eval --raw -f secrets/sops-config.nix > .sops.yaml
 
 alias sw := switch
 alias swr := switch-remote
