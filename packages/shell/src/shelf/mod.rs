@@ -171,10 +171,14 @@ impl Shelf {
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
         if let Some((window, _)) = self.shown.take() {
+            // Deferred: the card's own close button calls this while its window is busy with the
+            // click, and updating a busy window fails (which left the shelf open, forgotten).
             if let Some(window) = window {
-                let _ = window.update(cx, |_, window, _| {
-                    crate::wayland::forget(window);
-                    window.remove_window();
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, window, _| {
+                        crate::wayland::forget(window);
+                        window.remove_window();
+                    });
                 });
             }
             cx.notify();
