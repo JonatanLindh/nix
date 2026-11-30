@@ -1,4 +1,4 @@
-{ perSystem, pkgs, ... }:
+{ self', pkgs, ... }:
 
 # The desktop shell's home-manager side (imported by modules/home/graphical): the package from
 # this folder, its user service, and the applets and programs it relies on. The shell: bars,
@@ -6,7 +6,7 @@
 # reach it through `shell msg <command>` (modules/home/graphical/hyprland/lua/general.lua).
 # The shelf's state is in ~/.local/state/shelf.
 let
-  shell = perSystem.self.shell;
+  shell = self'.packages.shell;
 in
 {
   home.packages = [

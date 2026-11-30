@@ -1,4 +1,4 @@
-# The desktop shell, as blueprint's `perSystem.self.shell` (used by ./home.nix, its
+# The desktop shell, as the flake package `shell` (`self'.packages.shell` in ./home.nix, its
 # home-manager module). The package itself is ./nix/package.nix; development happens in devenv
 # (./devenv.nix).
 { pkgs, inputs, ... }:

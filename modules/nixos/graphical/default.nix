@@ -6,7 +6,6 @@
 }:
 {
   imports = [
-    ./hyprland.nix
     ./1password.nix
     ./steam.nix
     ./flatpak.nix # For Stremio

@@ -1,4 +1,4 @@
-{ pkgs, osConfig, ... }:
+{ pkgs, ... }:
 
 {
   imports = [
@@ -17,8 +17,6 @@
 
   wayland.windowManager.hyprland = {
     enable = true;
-    # Follow the NixOS module's package.
-    package = osConfig.programs.hyprland.package;
     # The portal comes from the NixOS module.
     portalPackage = null;
     # UWSM manages the session and graphical-session.target

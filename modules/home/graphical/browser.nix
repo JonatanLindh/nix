@@ -1,4 +1,4 @@
-{ inputs, perSystem, ... }:
+{ inputs, inputs', ... }:
 let
   mkLockedAttrs = builtins.mapAttrs (
     _: value: {
@@ -75,7 +75,7 @@ in
 
   programs.firefox = {
     enable = true;
-    package = perSystem.firefox.firefox-nightly-bin;
+    package = inputs'.firefox.packages.firefox-nightly-bin;
     inherit policies;
   };
 

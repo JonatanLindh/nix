@@ -4,10 +4,20 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    blueprint = {
-      url = "github:numtide/blueprint";
-      inputs.nixpkgs.follows = "nixpkgs";
+    # The configuration is den (./den) on flake-parts. den is pinned to a
+    # release: it is being rebuilt on gen (sini), so its APIs move between
+    # releases, and an upgrade should be a decision, not a weekly update.
+    ##CHECK: github_release_newer(denful/den, v0.20.0)
+    ## Report only, change nothing. Upgrading den is done by hand: read the
+    ## release's migration notes, then change the tag here and in this marker.
+    den.url = "github:denful/den/v0.20.0";
+
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
     };
+
+    import-tree.url = "github:vic/import-tree";
 
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -67,10 +77,6 @@
     };
   };
 
-  # Load blueprint
   outputs =
-    inputs:
-    inputs.blueprint {
-      inherit inputs;
-    };
+    inputs: inputs.flake-parts.lib.mkFlake { inherit inputs; } (inputs.import-tree ./den);
 }

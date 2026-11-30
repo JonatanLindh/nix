@@ -1,7 +1,6 @@
 { pkgs, ... }:
 {
   imports = [
-    ./hyprland
     ../../../packages/shell/home.nix
     ./theme.nix
     ./browser.nix

@@ -66,3 +66,8 @@ linux_firmware_has path:
 [group('check')]
 github_issue_closed repo number:
     @.github/scripts/check-github-issue.py {{ quote(repo) }} {{ quote(number) }}
+
+# Check: GitHub repo (owner/repo) has a latest release other than tag
+[group('check')]
+github_release_newer repo tag:
+    @.github/scripts/check-github-release.py {{ quote(repo) }} {{ quote(tag) }}
