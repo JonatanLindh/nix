@@ -8,6 +8,10 @@
   inputs = {
     crane.url = "github:ipetkov/crane";
     den.url = "github:denful/den/v0.20.0";
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     firefox = {
       url = "github:nix-community/flake-firefox-nightly";
       inputs.nixpkgs.follows = "nixpkgs";

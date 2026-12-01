@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Evaluate every host's system derivation without building it, then check
-# its generated Hyprland config with its Hyprland (verify-hyprland.sh; this
-# builds only the config files and fetches Hyprland).
+# the generated Hyprland config of each host that has one with its Hyprland
+# (verify-hyprland.sh; this builds only the config files and fetches Hyprland).
 # Writes the output per host to eval-<host>.log and fails if any host fails.
 # Evaluation warnings do not fail the script; they are reported as the
 # `warnings` step output when run in GitHub Actions.
@@ -11,7 +11,6 @@
 # Pass --force to evaluate anyway.
 set -uo pipefail
 
-hosts=(desktop xps)
 status=0
 ci=${GITHUB_ACTIONS:-}
 cache=.eval-checked
@@ -30,14 +29,20 @@ if [ -n "$tree" ] && [ "$force" = false ] && hit=$(grep -m 1 "^$tree " "$cache" 
   exit 0
 fi
 
-for host in "${hosts[@]}"; do
+if ! hosts=$(nix eval --raw .#nixosConfigurations --apply 'c: toString (builtins.attrNames c)'); then
+  echo "could not list the hosts"
+  exit 1
+fi
+
+for host in $hosts; do
   [ -n "$ci" ] && echo "::group::Evaluate $host"
   if nix eval --raw ".#nixosConfigurations.$host.config.system.build.toplevel.drvPath" \
     >"eval-$host.log" 2>&1; then
     echo "$host: ok"
     # Locally the log is only interesting when something is wrong
     [ -n "$ci" ] && cat "eval-$host.log" && echo
-    if ! .github/scripts/verify-hyprland.sh "$host" >"hyprland-$host.log" 2>&1; then
+    if [ "$(nix eval ".#nixosConfigurations.$host.config.programs.hyprland.enable" 2>/dev/null)" = true ] &&
+      ! .github/scripts/verify-hyprland.sh "$host" >"hyprland-$host.log" 2>&1; then
       echo "$host: Hyprland config FAILED"
       status=1
       # Into the eval log too, which is what gets handed on to fix things

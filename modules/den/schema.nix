@@ -46,6 +46,7 @@
         gpu = lib.mkOption {
           type = lib.types.enum [
             "amd"
+            "intel"
             "nvidia"
           ];
           description = "GPU vendor; the host gets <hardware/gpu/<vendor>> (aspects/hardware/gpu.nix).";
@@ -60,6 +61,12 @@
             (applications/graphics.nix); never "native", which would tune for
             whichever machine builds it, a remote builder included.
           '';
+        };
+
+        hdds = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = [ ];
+          description = "Spinning drives, by their /dev/disk/by-id name: spun down when idle and SMART-watched (aspects/hardware/hdd.nix).";
         };
 
         builder = lib.mkOption {

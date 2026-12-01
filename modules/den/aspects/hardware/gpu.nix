@@ -16,6 +16,19 @@
       };
     };
 
+    # Quick Sync (VA-API, oneVPL) and OpenCL, e.g. for Jellyfin's transcoding
+    intel = {
+      nixos =
+        { pkgs, ... }:
+        {
+          hardware.graphics.extraPackages = with pkgs; [
+            intel-media-driver
+            vpl-gpu-rt
+            intel-compute-runtime
+          ];
+        };
+    };
+
     nvidia = {
       nixos =
         { pkgs, config, ... }:
