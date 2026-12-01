@@ -41,8 +41,8 @@ case $status in
 1)
   echo "$host: Hyprland config has errors"
   echo "$result"
-  echo "(~/.config/hypr/general.lua and lib.lua come from modules/home/graphical/hyprland/lua/," \
-    "hyprland.lua is generated from modules/home/graphical/hyprland/default.nix and host files." \
+  echo "(~/.config/hypr/general.lua and lib.lua come from modules/den/aspects/graphical/hyprland/lua/," \
+    "hyprland.lua is generated from modules/den/aspects/graphical/hyprland/default.nix and host files." \
     "API stubs: $(readlink -f "$out/hyprland")/share/hypr/stubs, example config: .../share/hypr/hyprland.lua)"
   ;;
 *)

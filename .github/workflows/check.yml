@@ -36,9 +36,13 @@ jobs:
           nix build nixpkgs#just --out-link "$RUNNER_TEMP/just"
           PATH="$RUNNER_TEMP/just/bin:$PATH" .github/scripts/checks.py --validate
 
-      # .sops.yaml and the secrets' recipients match secrets/recipients.nix
+      # .sops.yaml and the secrets' recipients match the flake's (.#sops)
       - name: Check sops recipients
         run: .github/scripts/check-sops.sh
+
+      # flake.nix is generated from the modules' flake-file inputs
+      - name: Check flake.nix is up to date
+        run: nix build --no-link .#checks.x86_64-linux.check-flake-file
 
       - name: Evaluate hosts
         id: eval

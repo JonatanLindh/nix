@@ -2,17 +2,33 @@
 default:
     @just --list
 
-# Evaluate both hosts and check their Hyprland configs (same check as CI); skipped if these contents already passed
-check:
+# Evaluate both hosts and check their Hyprland configs (same check as CI); the evaluation is skipped if these contents already passed, unless --force
+check *args:
     @.github/scripts/checks.py --validate
     @.github/scripts/check-sops.sh
-    .github/scripts/eval-hosts.sh
+    @just check-flake-file
+    .github/scripts/eval-hosts.sh {{ args }}
 
-# Evaluate both hosts even if these contents already passed
-recheck:
-    @.github/scripts/checks.py --validate
-    @.github/scripts/check-sops.sh
-    .github/scripts/eval-hosts.sh --force
+# Regenerate flake.nix from the modules' flake-file.inputs (flake-file)
+write-flake:
+    nix run .#write-flake
+
+# Update inputs (all, or those named) as their own jj change with flake.nix regenerated, check it, and start a new change on top
+update *inputs:
+    jj new -m "flake.lock: update{{ if inputs == '' { '' } else { ' ' + inputs } }}"
+    @# Drop an empty, undescribed change left below it, e.g. by the last update
+    jj abandon '@- & empty() & description(exact:"") ~ bookmarks() ~ root()'
+    nix flake update {{ inputs }}
+    jj new
+    nix run .#write-flake
+    jj squash
+    @# Nothing was updated: drop the empty update change; otherwise check it
+    @if [ -n "$(jj log --no-graph -r '@- & empty()' -T '"x"')" ]; then jj abandon @-; echo "Nothing to update"; else just check; fi
+
+# Fail when flake.nix is stale (run `just write-flake`)
+check-flake-file:
+    @nix build --no-link .#checks.x86_64-linux.check-flake-file || { echo "flake.nix is stale: run 'just write-flake'"; exit 1; }
+    @echo "flake.nix matches the modules' flake-file inputs"
 
 # Check, then push (jj does not run git hooks, so use this instead of `jj git push`)
 push *args: check
@@ -30,9 +46,9 @@ switch:
 switch-remote:
     nh os switch --builders "@/etc/nix/machines"
 
-# Regenerate .sops.yaml from secrets/recipients.nix
+# Regenerate .sops.yaml from the recipients in modules/den/aspects/core/secrets.nix
 sops-config:
-    nix eval --raw -f secrets/sops-config.nix > .sops.yaml
+    nix eval --raw .#sops.config > .sops.yaml
 
 alias sw := switch
 alias swr := switch-remote

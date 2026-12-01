@@ -54,11 +54,14 @@ jobs:
       - name: Versions before
         run: nix eval --json .#nixosConfigurations --apply "$VERSIONS_EXPR" > "$RUNNER_TEMP/before.json" || echo '{}' > "$RUNNER_TEMP/before.json"
 
+      # flake.nix is generated (flake-file); a new flake-file can render it
+      # differently, so regenerate it after updating.
       - name: Update flake.lock
         id: update
         run: |
           nix flake update 2>&1 | tee "$RUNNER_TEMP/update.log"
-          if git diff --quiet -- flake.lock; then
+          nix run .#write-flake
+          if git diff --quiet -- flake.lock flake.nix; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -118,7 +121,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
           if [ "$CHANGED" = true ]; then
-            git commit -m "flake.lock: update" -- flake.lock
+            git commit -m "flake.lock: update" -- flake.lock flake.nix
           fi
 
       - name: Evaluate hosts
@@ -159,8 +162,8 @@ jobs:
               removed upstream; find the replacement in the nixpkgs or
               home-manager source under /nix/store and use it.
             - Hyprland follows its master branch, so its Lua config API can
-              change. The config lives in modules/home/graphical/hyprland/
-              (lua/*.lua and default.nix). The check's output names the new
+              change. The config lives in modules/den/aspects/graphical/hyprland/
+              (lua/*.lua and the .nix files). The check's output names the new
               Hyprland's API stubs (share/hypr/stubs) and example config
               (share/hypr/hyprland.lua); read those for the replacement. The
               Hyprland source is the `hyprland` flake input: `nix eval --raw
@@ -171,8 +174,9 @@ jobs:
             - Do not get the config to evaluate by deleting or disabling
               functionality. If something has no replacement, leave it broken
               and explain why in your final message.
-            - Do not edit flake.lock, flake.nix inputs, hardware-configuration.nix
-              or anything under .github/.
+            - Do not edit flake.lock, flake.nix (generated from the modules'
+              `flake-file.inputs`; do not change those either),
+              hardware-configuration.nix or anything under .github/.
             - Leave `##CHECK:` comments and the `##` lines under them alone.
             - You can only evaluate, not build. Do not claim the result builds.
             - Do not commit; the workflow commits your changes.
@@ -189,7 +193,7 @@ jobs:
         id: fix
         if: steps.eval.outcome == 'failure' || steps.eval.outputs.warnings == 'true'
         run: |
-          git checkout -- flake.lock .github
+          git checkout -- flake.lock flake.nix .github
           # Scratch files (eval-*.log, claude-*.md) are gitignored. Don't
           # name them in exclude pathspecs: git add exits 1 on ignored paths.
           git add -A -- . ':!.github'
@@ -242,9 +246,10 @@ jobs:
             Rules:
             - checks-todo.md only covers the markers it lists. Do not touch
               other markers or unrelated code.
-            - You may remove a flake.nix input that only a resolved workaround
-              used. Do not add or change inputs, and do not edit flake.lock;
-              the workflow prunes it afterwards.
+            - You may remove an input that only a resolved workaround used:
+              delete its `flake-file.inputs.<name>` declaration, in the module
+              that uses it. Do not add or change inputs, and do not edit
+              flake.nix or flake.lock; the workflow regenerates both.
             - Do not edit hardware-configuration.nix or anything under .github/.
             - You can only evaluate, not build. Do not claim the result builds.
             - Do not commit; the workflow commits your changes.
@@ -261,9 +266,11 @@ jobs:
         id: resolve
         if: steps.go.outputs.go == 'true' && steps.checks.outputs.todo == 'true'
         run: |
-          git checkout -- flake.lock .github
-          # Drop lock entries for inputs Claude removed. Without
-          # --update-input this only adds/removes inputs, it updates nothing.
+          git checkout -- flake.lock flake.nix .github
+          # Regenerate flake.nix without inputs Claude removed, then drop their
+          # lock entries. Without --update-input this only adds/removes
+          # inputs, it updates nothing.
+          nix run .#write-flake
           nix flake lock
           git add -A -- . ':!.github'
           if git diff --cached --quiet; then

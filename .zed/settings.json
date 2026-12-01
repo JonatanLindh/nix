@@ -1,0 +1,15 @@
+// Project settings for Zed, merged over the user's.
+{
+  "lsp": {
+    "nixd": {
+      "settings": {
+        "diagnostic": {
+          // den's <aspect/path> lookups work by binding `__findFile` in a
+          // file's arguments (modules/den/defaults.nix), which nixd flags as
+          // overriding a builtin. Here that is the point.
+          "suppress": ["sema-primop-overridden"],
+        },
+      },
+    },
+  },
+}
