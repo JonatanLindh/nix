@@ -30,6 +30,8 @@
       <roles/gaming>
       <hardware/mt7927-bluetooth>
       <applications/editors/vscode/server>
+      # The NAS's path, so a copy of /var/lib/jellyfin works there
+      (<services/jellyfin> { media = "/srv/storage/media"; })
     ];
 
     nixos =
