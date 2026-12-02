@@ -74,6 +74,12 @@ in
             };
           };
 
+          # Tone mapping HDR goes through ROCm's OpenCL, which needs the
+          # compute device too; the module only allows the render node
+          systemd.services.jellyfin.serviceConfig.DeviceAllow = lib.mkIf (host.gpu == "amd") [
+            "/dev/kfd rw"
+          ];
+
           users.groups.media = { };
           users.users.jellyfin.extraGroups = [ "media" ];
           users.users.${host.owner}.extraGroups = [ "media" ];
