@@ -3,6 +3,7 @@
 {
   den.hosts.x86_64-linux.xps = {
     gpu = "nvidia";
+    march = "tigerlake"; # i7-11800H
     sshHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPBlJX30Dr29k/14BddoWWrpoTBk7MLjrrojR2zGuagD";
     nixDaemonKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIERzLVJj4DEbWkZrMjIyDrqITntUYAVx1n8+V7Ws1W/8";
     remoteBuilder = "desktop";

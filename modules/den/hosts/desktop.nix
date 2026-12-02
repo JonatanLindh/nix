@@ -3,6 +3,7 @@
 {
   den.hosts.x86_64-linux.desktop = {
     gpu = "amd";
+    march = "znver5";
     sshHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG4BX24Qw4AuEy0ES5pQFNTmovHi29rSpOEt0W75iL4A";
     builder = {
       maxJobs = 32;

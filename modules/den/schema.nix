@@ -51,6 +51,17 @@
           description = "GPU vendor; the host gets <hardware/gpu/<vendor>> (aspects/hardware/gpu.nix).";
         };
 
+        march = lib.mkOption {
+          type = lib.types.str;
+          example = "znver5";
+          description = ''
+            The CPU's microarchitecture, as gcc's -march and rustc's -C target-cpu
+            name it. What packages built for this host alone are tuned for
+            (applications/graphics.nix); never "native", which would tune for
+            whichever machine builds it, a remote builder included.
+          '';
+        };
+
         builder = lib.mkOption {
           type = lib.types.nullOr lib.types.attrs;
           default = null;
