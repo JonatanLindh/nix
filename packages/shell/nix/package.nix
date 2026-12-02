@@ -24,6 +24,11 @@
 # rebuilds the second; the dependencies build again only when the lock file or a patched crate
 # changes.
 let
+  # Link with mold
+  craneLibMold = craneLib.overrideScope (
+    _: _: { stdenvSelector = p: p.stdenvAdapters.useMoldLinker p.stdenv; }
+  );
+
   patchedCrates = import ./patched-crates.nix { inherit applyPatches fetchCrate; };
 
   # gpui opens these with dlopen, so they go on the binary's rpath rather than only being linked.
@@ -74,9 +79,9 @@ let
   };
 
   # Named "shell-deps" by crane.
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+  cargoArtifacts = craneLibMold.buildDepsOnly commonArgs;
 in
-craneLib.buildPackage (
+craneLibMold.buildPackage (
   commonArgs
   // {
     inherit cargoArtifacts;
