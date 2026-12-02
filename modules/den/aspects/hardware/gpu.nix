@@ -3,18 +3,17 @@
 {
   den.aspects.hardware.gpu = {
     amd = {
-      nixos =
-        { pkgs, ... }:
-        {
-          nixpkgs = {
-            config.rocmSupport = true;
-            overlays = [ (_: prev: { btop = prev.btop.override { rocmSupport = true; }; }) ];
-          };
-          hardware = {
-            amdgpu.initrd.enable = true;
-            graphics.extraPackages = [ pkgs.rocmPackages.clr ];
-          };
+      nixos = {
+        nixpkgs = {
+          config.rocmSupport = true;
+          overlays = [ (_: prev: { btop = prev.btop.override { rocmSupport = true; }; }) ];
         };
+        hardware.amdgpu = {
+          initrd.enable = true;
+          # ROCm's OpenCL, with the ICD file programs find it by
+          opencl.enable = true;
+        };
+      };
     };
 
     nvidia = {
