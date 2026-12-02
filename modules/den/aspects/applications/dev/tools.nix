@@ -13,10 +13,9 @@
           android-tools
           github-cli
         ];
-        networking.firewall.allowedTCPPorts = [
-          3000
-          8080
-        ];
+        # Not 8080: on the desktop that's qBittorrent's web UI (services/arr),
+        # which must stay off the LAN
+        networking.firewall.allowedTCPPorts = [ 3000 ];
       };
 
     homeManager =

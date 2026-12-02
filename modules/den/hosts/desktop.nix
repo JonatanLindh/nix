@@ -32,9 +32,24 @@
       <applications/editors/vscode/server>
       # The NAS's path, so a copy of /var/lib/jellyfin works there
       (<services/jellyfin> { media = "/srv/storage/media"; })
+      (<services/audiobookshelf> { media = "/srv/storage/media"; })
+      (<services/audiobookrequest> { media = "/srv/storage/media"; })
       (<services/arr> {
         media = "/srv/storage/media";
         downloads = "/srv/storage/downloads";
+        # AirVPN, from its config generator (WireGuard, IPv4); the
+        # keys are in secrets/arr.yaml
+        vpn = {
+          address = "10.163.57.93/32";
+          publicKey = "PyLCXAQT8KkM4T+dUsOQfn+Ub3pGxfGlxkIApuig+hk=";
+          # Sweden, else anywhere in Europe
+          endpoints = [
+            "se3.vpn.airdns.org:1637"
+            "europe3.vpn.airdns.org:1637"
+          ];
+          # Forwarded to qBittorrent (Client Area → Ports)
+          port = 47701;
+        };
       })
     ];
 

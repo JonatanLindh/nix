@@ -8,16 +8,20 @@
 # `sops updatekeys secrets/<file>.yaml` (needs a key that can already read it).
 {
   inputs,
+  lib,
   sshKeys,
   ...
 }:
 let
   userKeys = map (k: k.key) sshKeys.users;
   hostKeys = map (h: h.sshHostKey) sshKeys.hosts;
+  hostKeysOf = names: map (h: h.sshHostKey) (lib.filter (h: lib.elem h.name names) sshKeys.hosts);
 
   recipients = {
     # Secrets every host gets
     "secrets/common.yaml" = userKeys ++ hostKeys;
+    # The arr stack's: AirVPN's WireGuard keys, qBittorrent's login
+    "secrets/arr.yaml" = userKeys ++ hostKeysOf [ "desktop" ];
   };
 in
 {

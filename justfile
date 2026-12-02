@@ -50,6 +50,43 @@ switch-remote:
 sops-config:
     nix eval --raw .#sops.config > .sops.yaml
 
+# Copy Sonarr's, Radarr's, Prowlarr's, Chaptarr's and Jackett's API keys into secrets/arr.yaml (services/arr); a new key for one that has none yet
+arr-keys-import:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    import() {
+        local name=$1 key=$2
+        [ -n "$key" ] || { key=$(python3 -c 'import secrets; print(secrets.token_hex(16))'); echo "$name: no key yet, made a new one"; }
+        sops set secrets/arr.yaml "[\"$name-api-key\"]" "\"$key\""
+        echo "$name-api-key set"
+    }
+    for app in sonarr:/var/lib/sonarr/.config/NzbDrone radarr:/var/lib/radarr/.config/Radarr prowlarr:/var/lib/private/prowlarr chaptarr:/var/lib/chaptarr; do
+        import "${app%%:*}" "$(sudo sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' "${app#*:}/config.xml" 2>/dev/null || true)"
+    done
+    import jackett "$(sudo python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("APIKey") or "")' /var/lib/jackett/.config/Jackett/ServerConfig.json 2>/dev/null || true)"
+
+# Write Jackett's indexers into secrets/arr.yaml's jackett-indexers (services/arr); none ({}) before Jackett has any
+arr-jackett-export:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    indexers=$(sudo python3 -I -c 'import json, pathlib, sys; d = pathlib.Path(sys.argv[1]); print(json.dumps({p.stem: json.loads(p.read_text()) for p in sorted(d.glob("*.json"))} if d.is_dir() else {}))' /var/lib/jackett/.config/Jackett/Indexers)
+    sops set secrets/arr.yaml '["jackett-indexers"]' "$(python3 -c 'import json, sys; print(json.dumps(sys.stdin.read()))' <<< "$indexers")"
+    echo "jackett-indexers set: $(python3 -c 'import json, sys; print(", ".join(json.load(sys.stdin)) or "none")' <<< "$indexers")"
+
+# Write Prowlarr's indexers into secrets/arr.yaml's prowlarr-indexers (services/arr), as OpenTofu reads them
+arr-indexers-export:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    key=$(sudo sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' /var/lib/private/prowlarr/config.xml)
+    for path in indexer tag; do
+        curl -sf -H "X-Api-Key: $key" "http://localhost:9696/api/v1/$path" > "$tmp/$path.json"
+    done
+    python3 -I modules/den/aspects/services/arr/indexers-export.py "$tmp/indexer.json" "$tmp/tag.json" > "$tmp/indexers.json"
+    sops set secrets/arr.yaml '["prowlarr-indexers"]' "$(python3 -c 'import json, sys; print(json.dumps(sys.stdin.read()))' < "$tmp/indexers.json")"
+    echo "prowlarr-indexers set: $(python3 -c 'import json, sys; print(", ".join(i["name"] for i in json.load(sys.stdin)))' < "$tmp/indexers.json")"
+
 alias sw := switch
 alias swr := switch-remote
 
