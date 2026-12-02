@@ -73,6 +73,11 @@ nixpkgs_unstable pr:
 nixpkgs_locked pr:
     @.github/scripts/check-nixpkgs.py locked {{ pr }}
 
+# Check: the locked nixpkgs has a package at an attribute path (e.g. kdePackages.mpvqt)
+[group('check')]
+nixpkgs_has attr:
+    @.github/scripts/check-nixpkgs-has.py {{ quote(attr) }}
+
 # Check: the linux-firmware in the locked nixpkgs ships a file (path under /lib/firmware)
 [group('check')]
 linux_firmware_has path:
