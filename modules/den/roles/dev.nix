@@ -1,4 +1,4 @@
-# Programming: toolchains, editors, AI tools and containers.
+# Programming: toolchains, editors and AI tools.
 { __findFile, ... }:
 {
   den.aspects.roles.dev = {
@@ -10,7 +10,6 @@
       <applications/dev/ai>
       <applications/editors/zed>
       <applications/editors/vscode>
-      <virtualization/docker>
     ];
   };
 }

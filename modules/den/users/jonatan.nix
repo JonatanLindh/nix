@@ -14,7 +14,6 @@
       description = "Jonatan Lindh";
       extraGroups = [
         "audio"
-        "docker"
         "input"
         "video"
         "dialout"
