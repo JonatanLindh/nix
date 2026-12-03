@@ -1,7 +1,12 @@
 # Storage on spinning drives that sleep: SnapRAID parity over Btrfs data
 # drives, pooled by mergerfs, with new files landing on the NVMe first.
 #
-#   (<storage/pool> { data = [ <by-id> … ]; parity = [ <by-id> … ]; landing = "/mnt/landing"; })
+#   (<storage/pool> {
+#     data = [ <by-id> … ];
+#     parity = [ <by-id> … ];
+#     landing = "/mnt/landing";
+#     pinned = [ "downloads" ];  # optional: folders whose files stay on the NVMe
+#   })
 #
 # /srv/storage    what services and shares use: new files go to `landing`
 #                 (the NVMe, so writing wakes nothing), reads find a file on
@@ -13,7 +18,9 @@
 # /mnt/parityN    one parity drive (XFS)
 #
 # Nightly: the mover takes what landed on the NVMe to the drives (without
-# ever losing a write to a file it moves: see mover.py), then
+# ever losing a write to a file it moves: see mover.py), except what's in a
+# `pinned` folder or hardlinked to it (what a torrent client seeds, which
+# would otherwise wake a drive for every peer's request), then
 # SnapRAID syncs parity from a Btrfs snapshot of each data drive. Until that
 # sync a new or changed file is protected by nothing but the NVMe, and a
 # deleted one can still be restored (`snapraid fix -f <path>`). Btrfs checks
@@ -32,6 +39,7 @@ in
       data,
       parity,
       landing,
+      pinned ? [ ],
     }:
     assert lib.assertMsg (
       data != [ ] && parity != [ ]
@@ -202,7 +210,7 @@ in
             path = [ pkgs.rsync ];
             serviceConfig = {
               Type = "oneshot";
-              ExecStart = "${lib.getExe mover} ${landingBranch} ${quarantine} /mnt/drives";
+              ExecStart = "${lib.getExe mover} ${landingBranch} ${quarantine} /mnt/drives ${lib.escapeShellArgs pinned}";
               Nice = 19;
               IOSchedulingClass = "idle";
             };

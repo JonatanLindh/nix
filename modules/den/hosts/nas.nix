@@ -43,7 +43,15 @@ in
       (<core/tmp> "disk")
       <hardware/firmware>
       <hardware/hdd>
-      (<storage/pool> (drives // { landing = "/mnt/landing"; }))
+      (<storage/pool> (
+        drives
+        // {
+          landing = "/mnt/landing";
+          # What a torrent client seeds stays on the NVMe until it's removed
+          # there; then its library hardlink moves alone
+          pinned = [ "downloads" ];
+        }
+      ))
       (<services/jellyfin> { media = "/srv/storage/media"; })
     ];
 

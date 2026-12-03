@@ -36,8 +36,8 @@ class MoverTest(unittest.TestCase):
             os.utime(path, (OLD, OLD))
         return path
 
-    def run_mover(self):
-        return mover.main(str(self.landing), str(self.quarantine), str(self.drives))
+    def run_mover(self, pinned=()):
+        return mover.main(str(self.landing), str(self.quarantine), str(self.drives), pinned)
 
     def parked(self):
         return list(self.quarantine.iterdir())
@@ -147,6 +147,39 @@ class MoverTest(unittest.TestCase):
 
         self.assertEqual(self.run_mover(), 0)
         self.assertTrue(film.exists())
+
+    def test_leaves_a_pinned_download_and_its_library_hardlink(self):
+        film = self.put("downloads/qbittorrent/radarr/film.mkv", "film")
+        (self.landing / "media/movies").mkdir(parents=True)
+        os.link(film, self.landing / "media/movies/film.mkv")
+        self.put("media/shows/e1.mkv", "one")
+
+        self.assertEqual(self.run_mover(pinned=["downloads"]), 0)
+        # Closed, but still seeding: both names stay on the NVMe
+        self.assertTrue(film.exists())
+        self.assertTrue((self.landing / "media/movies/film.mkv").exists())
+        self.assertFalse((self.drives / "media/movies/film.mkv").exists())
+        # Everything else moves as before
+        self.assertEqual((self.drives / "media/shows/e1.mkv").read_text(), "one")
+
+    def test_moves_the_library_copy_once_the_download_is_removed(self):
+        film = self.put("downloads/qbittorrent/radarr/film.mkv", "film")
+        (self.landing / "media/movies").mkdir(parents=True)
+        os.link(film, self.landing / "media/movies/film.mkv")
+        film.unlink()  # The torrent is removed after seeding
+        os.utime(film.parent, (OLD, OLD))
+
+        self.assertEqual(self.run_mover(pinned=["downloads"]), 0)
+        self.assertEqual((self.drives / "media/movies/film.mkv").read_text(), "film")
+        # The pinned folder stays, even empty
+        self.assertTrue(film.parent.is_dir())
+        self.assertFalse((self.drives / "downloads").exists())
+
+    def test_pins_only_the_named_folder(self):
+        self.put("downloads-old/x", "x")
+
+        self.assertEqual(self.run_mover(pinned=["downloads"]), 0)
+        self.assertTrue((self.drives / "downloads-old/x").exists())
 
     def test_moves_many_files_with_one_copy(self):
         for i in range(200):

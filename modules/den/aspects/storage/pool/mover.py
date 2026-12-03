@@ -1,15 +1,19 @@
 """Move what has landed on the NVMe to the drives, never losing a write.
 
-usage: storage-mover LANDING QUARANTINE DRIVES
+usage: storage-mover LANDING QUARANTINE DRIVES [PINNED...]
 
 LANDING is the pool's NVMe branch, QUARANTINE a directory on the same file
 system outside the pool, DRIVES the data drives' pool (with rsync on PATH).
-What's been untouched for an hour moves, in one batch:
+PINNED are folders in the pool (relative, like downloads) whose files stay
+on the NVMe. What's been untouched for an hour moves, in one batch:
 
 1. Files something has open are left. Through the pool, mergerfs holds the
    NVMe copy open for as long as a program has the file open. Hardlinked
    names move together or not at all: all of them must be here, and none
-   open.
+   open, and none in a PINNED folder. A torrent client closes files it
+   isn't serving, so that a download it seeds (with its hardlink in the
+   library) stays where peers' requests don't wake a drive; once it's
+   removed from the client, the library's name alone moves.
 2. One rsync copies the rest to DRIVES, keeping hardlinks. The pool still
    reads the NVMe copies (it looks there first), so the drive copies are
    invisible until step 3.
@@ -22,7 +26,8 @@ What's been untouched for an hour moves, in one batch:
    steps 3 and 4 is caught here: both copies are then kept, and the mover
    exits with an error that names them. Nothing is lost either way.
 
-Then empty folders untouched for an hour move to the drives too.
+Then empty folders untouched for an hour move to the drives too, except
+PINNED ones and those in them.
 """
 
 import os
@@ -88,13 +93,21 @@ def candidates(landing, quarantine, old):
     return found
 
 
-def groups(files, held):
-    """The files in movable groups: hardlinked names together, all of them here and none open."""
+def in_any(path, dirs):
+    return any(path == d or path.startswith(d + "/") for d in dirs)
+
+
+def groups(files, held, pinned):
+    """The files in movable groups: hardlinked names together, all of them here, none open or pinned."""
     by_inode = defaultdict(list)
     for path, st in files.items():
         by_inode[st.st_ino].append(path)
     for paths in by_inode.values():
-        if len(paths) == files[paths[0]].st_nlink and not any(p in held for p in paths):
+        if (
+            len(paths) == files[paths[0]].st_nlink
+            and not any(p in held for p in paths)
+            and not any(in_any(p, pinned) for p in paths)
+        ):
             yield paths
 
 
@@ -108,13 +121,14 @@ def copied(src, dst, st):
     return have.st_size == st.st_size and int(have.st_mtime) == int(st.st_mtime)
 
 
-def main(landing, quarantine, drives):
+def main(landing, quarantine, drives, pinned=()):
+    pinned = [os.path.join(landing, p) for p in pinned]
     os.makedirs(quarantine, exist_ok=True)
     old = time.time() - MIN_AGE
     errors = []
 
     files = candidates(landing, quarantine, old)
-    batch = [g for g in groups(files, open_files(landing))]
+    batch = [g for g in groups(files, open_files(landing), pinned)]
     left = len(files) - sum(len(g) for g in batch)
 
     # 2. Copy
@@ -162,7 +176,7 @@ def main(landing, quarantine, drives):
     # Empty folders: keep them in the pool, on the drives. rmdir fails, and
     # leaves it, if something was created in it meanwhile.
     for dirpath, _, _ in os.walk(landing, topdown=False):
-        if dirpath == landing or dirpath == quarantine or dirpath.startswith(quarantine + "/"):
+        if dirpath == landing or in_any(dirpath, [quarantine, *pinned]):
             continue
         try:
             if os.listdir(dirpath) or os.lstat(dirpath).st_mtime > old:
@@ -173,13 +187,14 @@ def main(landing, quarantine, drives):
             continue
 
     moved = len(parked) - sum(1 for e in errors if "written to while moving" in e)
-    print(f"moved {moved} files to the drives, left {left} in use")
+    print(f"moved {moved} files to the drives, left {left} in use or pinned")
     for error in errors:
         print(error, file=sys.stderr)
     return 1 if errors else 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4 or any(os.path.isabs(p) or ".." in p.split("/") for p in sys.argv[4:]):
         sys.exit(__doc__)
-    sys.exit(main(*(os.path.abspath(a) for a in sys.argv[1:])))
+    landing, quarantine, drives = (os.path.abspath(a) for a in sys.argv[1:4])
+    sys.exit(main(landing, quarantine, drives, [p.strip("/") for p in sys.argv[4:]]))
