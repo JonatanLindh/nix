@@ -5,8 +5,23 @@
 {
   den.aspects.core.ssh = {
     nixos =
-      { host, ... }:
+      { config, host, ... }:
       {
+        # gnome-keyring's agent (gcr-ssh-agent, the only one there can be)
+        # sets SSH_AUTH_SOCK in systemd's user environment, which graphical
+        # sessions get but SSH logins don't. Their shells fall back to it,
+        # unless they have an agent already (forwarded with ssh -A).
+        environment.extraInit = lib.mkIf config.services.gnome.gcr-ssh-agent.enable ''
+          if [ -z "$SSH_AUTH_SOCK" ] && [ -n "$XDG_RUNTIME_DIR" ]; then
+            export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/gcr/ssh"
+          fi
+        '';
+        programs.fish.shellInit = lib.mkIf config.services.gnome.gcr-ssh-agent.enable ''
+          if not set -q SSH_AUTH_SOCK; and set -q XDG_RUNTIME_DIR
+            set -gx SSH_AUTH_SOCK "$XDG_RUNTIME_DIR/gcr/ssh"
+          end
+        '';
+
         services.openssh = {
           enable = true;
           settings = {
@@ -57,6 +72,8 @@
           };
           "*" = {
             WarnWeakCrypto = "no-pq-kex";
+            # Into gnome-keyring's agent (gcr-ssh-agent), once unlocked
+            AddKeysToAgent = "yes";
             SetEnv = {
               TERM = "xterm-256color";
             };
