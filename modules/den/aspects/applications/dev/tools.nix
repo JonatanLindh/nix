@@ -22,6 +22,9 @@
       { pkgs, ... }:
       {
         home.packages = with pkgs; [
+          # A python3 on PATH for scripts (uv doesn't provide one; its
+          # projects can still pick their own)
+          python3
           uv
           clang-tools
           clang
