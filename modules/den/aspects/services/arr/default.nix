@@ -674,12 +674,7 @@ in
             # that needs it and stops after ten idle minutes.
             virtualisation.podman.enable = true;
             virtualisation.oci-containers.containers.trawl = {
-              ##CHECK: github_release_newer(germondai/trawl, v1.12.0)
-              ## Update the tag and the digest to the latest release: the digest
-              ## is the image index's, `skopeo inspect --raw docker://IMAGE:TAG |
-              ## sha256sum`. Read the release notes for changed environment
-              ## variables first.
-              image = "ghcr.io/germondai/trawl:1.12.0@sha256:da3f25e18d6c5884c5db51d7d05c2dc5a197818b25f03d3dfbb8c3994177cf41";
+              image = "ghcr.io/germondai/trawl:1.13.0@sha256:00a6f2e8f8c566b437ce78f2df3ee0d29f01ba10a88df7e80474101e33969562";
               environment = trawlEnvironment ports.trawl;
               extraOptions = [
                 "--network=ns:/run/netns/${arrNs.name}"
