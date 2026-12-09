@@ -30,6 +30,7 @@
       <roles/gaming>
       <hardware/mt7927-bluetooth>
       <applications/editors/vscode/server>
+      <applications/graphics/greycard>
       # The NAS's path, so a copy of /var/lib/jellyfin works there
       (<services/jellyfin> { media = "/srv/storage/media"; })
       (<services/audiobookshelf> { media = "/srv/storage/media"; })

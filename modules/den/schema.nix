@@ -58,7 +58,7 @@
           description = ''
             The CPU's microarchitecture, as gcc's -march and rustc's -C target-cpu
             name it. What packages built for this host alone are tuned for
-            (applications/graphics.nix); never "native", which would tune for
+            (greycard, in applications/graphics.nix); never "native", which would tune for
             whichever machine builds it, a remote builder included.
           '';
         };

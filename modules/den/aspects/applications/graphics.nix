@@ -11,21 +11,23 @@
 
   den.aspects.applications.graphics = {
     homeManager =
+      { pkgs, ... }:
       {
-        self',
-        pkgs,
-        host,
-        ...
-      }:
-      {
-        home.packages =
-          (with pkgs; [
-            darktable
-            gimp3
-            imagemagick
-          ])
-          # Tuned for this host's CPU; built on a remote builder too.
-          ++ [ (self'.packages.greycard.override { targetCpu = host.march; }) ];
+        home.packages = with pkgs; [
+          darktable
+          gimp3
+          imagemagick
+        ];
       };
+
+    # Only on hosts that edit raw photos.
+    greycard = {
+      homeManager =
+        { self', host, ... }:
+        {
+          # Tuned for this host's CPU; built on a remote builder too.
+          home.packages = [ (self'.packages.greycard.override { targetCpu = host.march; }) ];
+        };
+    };
   };
 }
