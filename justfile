@@ -48,7 +48,7 @@ switch-remote:
 
 # Build a host here and switch it over SSH (`ssh <host>`), asking for its sudo password
 deploy host *args:
-    nixos-rebuild switch --flake .#{{ host }} --target-host {{ host }} --sudo --ask-elevate-password {{ args }}
+    nh os switch . --hostname {{ host }} --target-host {{ host }} {{ args }}
 
 # Regenerate .sops.yaml from the recipients in modules/den/aspects/core/secrets.nix
 sops-config:
