@@ -104,9 +104,9 @@ impl Shelf {
                 self.selected.retain(|p| items.iter().any(|i| &i.path == p));
                 self.items = items;
                 self.refresh_actions(cx);
-                // Added from outside the bar (a screenshot's "Add to shelf", a Taildrop arriving): show it, as a
-                // drop would.
-                if matches!(reason.as_str(), "add" | "taildrop")
+                // Added from outside the bar (a screenshot's "Add to shelf", a Taildrop arriving, a
+                // file saved to ~/AddToShelf, Dolphin's menu): show it, as a drop would.
+                if matches!(reason.as_str(), "add" | "taildrop" | "moved")
                     && self.shown.is_none()
                     && let Some(monitor) = focused_monitor(cx)
                 {

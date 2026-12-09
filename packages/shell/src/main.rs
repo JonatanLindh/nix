@@ -37,13 +37,32 @@ enum Command {
     /// notifications, shelf, paste, picker, dnd, screenshot, screenshot-window,
     /// screenshot-screen, bluetooth, power, tailscale, or the media keys: play-pause, next,
     /// previous (to the player the now-playing card shows).
-    Msg { command: String },
+    ///
+    /// The shelf's, which Dolphin's context menu uses too: shelf-add FILE... (puts them on the
+    /// shelf where they are), shelf-move FILE... (moves them into the shelf, which deletes them
+    /// when they leave it) and shelf-sync (takes in what's waiting in ~/AddToShelf now).
+    Msg {
+        command: String,
+        /// Files, for shelf-add and shelf-move.
+        args: Vec<String>,
+    },
 }
 
 fn main() {
     let cli = <Cli as clap::Parser>::parse();
-    if let Some(Command::Msg { command }) = cli.command {
-        if let Err(e) = services::ipc::send(&command) {
+    if let Some(Command::Msg { command, args }) = cli.command {
+        // The shell runs elsewhere: relative paths are relative to here.
+        let args: Vec<String> = match command.as_str() {
+            "shelf-add" | "shelf-move" => args
+                .iter()
+                .map(|a| match std::path::absolute(a) {
+                    Ok(p) => p.to_string_lossy().into_owned(),
+                    Err(_) => a.clone(),
+                })
+                .collect(),
+            _ => args,
+        };
+        if let Err(e) = services::ipc::send(&command, &args) {
             eprintln!("shell isn't running: {e}");
             std::process::exit(1);
         }

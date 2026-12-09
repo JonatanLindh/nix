@@ -96,9 +96,11 @@ impl Shell {
     fn listen(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut commands = ipc::watch();
-            while let Some(command) = commands.next().await {
+            while let Some(message) = commands.next().await {
                 if this
-                    .update(cx, |shell, cx| shell.command(&command, cx))
+                    .update(cx, |shell, cx| {
+                        shell.command(&message.command, message.args, cx)
+                    })
                     .is_err()
                 {
                     break;
@@ -226,8 +228,8 @@ impl Shell {
             .update(cx, |n, cx| n.set_place(place, cx));
     }
 
-    /// `shell msg <command>`, from Hyprland binds.
-    fn command(&mut self, command: &str, cx: &mut Context<Self>) {
+    /// `shell msg <command> [args...]`, from Hyprland binds and Dolphin's context menu.
+    fn command(&mut self, command: &str, args: Vec<String>, cx: &mut Context<Self>) {
         let focused = Self::focused_monitor(cx);
         match command {
             "session" => self.toggle_session(focused, cx),
@@ -272,6 +274,10 @@ impl Shell {
             }
             // The clipboard onto the shelf.
             "paste" => self.shelf.update(cx, |shelf, cx| shelf.paste(focused, cx)),
+            // Files onto the shelf, where they are or moved into it, and ~/AddToShelf's now.
+            "shelf-add" => crate::runtime::detach(crate::services::shelf::add(args)),
+            "shelf-move" => crate::runtime::detach(crate::services::shelf::move_in(args)),
+            "shelf-sync" => crate::runtime::detach(crate::services::shelf::sync()),
             "dnd" => self.notifications.update(cx, |n, cx| n.toggle_dnd(cx)),
             "screenshot" | "screenshot-window" | "screenshot-screen" => {
                 let mode = match command {

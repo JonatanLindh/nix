@@ -1,6 +1,7 @@
 //! The drag shelf's backend: it holds the items (saved in $XDG_STATE_HOME/shelf/items.json) and
 //! does the work on them: converting and packing (`tools`), sharing (Tailscale Funnel links and
-//! magic-wormhole sends in `jobs`, Taildrop both ways), and noticing files that go away
+//! magic-wormhole sends in `jobs`, Taildrop both ways), taking in what's saved to ~/AddToShelf
+//! (`inbox`), and noticing files that go away
 //! (`watch`). The UI (`crate::shelf`) calls in here and follows [`watch`].
 //!
 //! It used to be a daemon of its own (`shelf daemon`, org.jonatanlindh.Shelf on the session
@@ -12,6 +13,7 @@ mod clip;
 mod files;
 mod hand;
 mod http;
+mod inbox;
 mod jobs;
 mod peers;
 mod qr;
@@ -39,7 +41,8 @@ use store::Store;
 #[derive(Debug, Clone)]
 pub enum Event {
     /// The whole item list, and why it changed: "load", "add", "remove", "clear", "result",
-    /// "hand" (handed to the shelf), "taildrop" (received) or "gone" (files that went away).
+    /// "hand" (handed to the shelf), "taildrop" (received), "moved" (moved in from outside:
+    /// ~/AddToShelf, `shell msg shelf-move`) or "gone" (files that went away).
     Items { items: Vec<Item>, reason: String },
     /// A share changed: "sending", "done", "failed", "cancelled" or "stopped".
     Job {
@@ -63,6 +66,8 @@ static SHELF: LazyLock<Shelf> = LazyLock::new(|| {
     let (store, events) = Store::load();
     // Files sent to this device by Taildrop go on the shelf.
     tokio::spawn(taildrop::receive(store.clone()));
+    // So do files saved to ~/AddToShelf.
+    tokio::spawn(inbox::receive(store.clone()));
     // Items whose file went away (dragged out by a file manager that moves) leave the shelf.
     if let Some(mut events) = events {
         let store = store.clone();
@@ -149,12 +154,29 @@ pub fn watch() -> futures::channel::mpsc::Receiver<Event> {
     })
 }
 
-/// Adds absolute `paths` to the end of the shelf, skipping ones already on it.
+/// Adds absolute `paths` to the end of the shelf, skipping ones already on it or not there.
 pub async fn add(paths: Vec<String>) {
     let store = &shelf().store;
+    let paths: Vec<String> = paths
+        .into_iter()
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .collect();
     if store.add(&paths) {
         items_changed(store, "add");
     }
+}
+
+/// Moves absolute `paths` into the shelf, on top: they're its own from then on (temp), deleted
+/// when they leave it.
+pub async fn move_in(paths: Vec<String>) {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    inbox::shelve(&shelf().store, &paths).await;
+}
+
+/// Takes in what's waiting in ~/AddToShelf now: what its watch doesn't catch, like a folder
+/// copied in.
+pub async fn sync() {
+    inbox::sync(&shelf().store).await;
 }
 
 pub async fn remove(path: String) {
