@@ -54,12 +54,6 @@
 # encrypted with a key in /var/lib/jackett, so they don't survive losing
 # that; public ones like AudioBookBay have none.
 #
-# Chaptarr (a Readarr fork) does for audiobooks and ebooks what Sonarr and
-# Radarr do for shows and films, into media/audiobooks (which Audiobookshelf
-# serves) and media/books. A container on the host's network (its only
-# supported install), seeing the storage at the same path as everything
-# else, for the paths qBittorrent reports and the hardlinks into `media`.
-#
 # Seerr takes requests (from its own page, or from Jellyfin's search with the
 # Jellyfin Enhanced plugin) and hands them to Sonarr and Radarr. Bazarr adds
 # subtitles beside what they import. Recyclarr syncs the TRaSH Guides quality
@@ -84,7 +78,7 @@
 # arr-wiring unit with OpenTofu): Sonarr's and Radarr's download clients
 # (qBittorrent first with a VPN, then Decypharr, which registers them from
 # the credentials it's given), root folders media/shows and media/movies,
-# and Jellyfin rescans; Prowlarr's apps (Sonarr, Radarr, Chaptarr), its
+# and Jellyfin rescans; Prowlarr's apps (Sonarr, Radarr), its
 # proxy (Trawl) with the tag trawl, and its indexers, kept in sops since this
 # repository is public (`just arr-indexers-export` writes them from what
 # Prowlarr has). Changing one of these by hand lasts until the next apply.
@@ -93,9 +87,6 @@
 #
 # - Decypharr: TorBox and its API key. Download mode is already the default.
 # - Seerr: Jellyfin (localhost:8096), Sonarr and Radarr.
-# - Chaptarr (8789): root folders media/audiobooks and media/books;
-#   qBittorrent at localhost:8080 with its own category, and quality
-#   profiles.
 # - Bazarr: Sonarr and Radarr, subtitle providers and languages.
 { lib, ... }:
 let
@@ -108,7 +99,6 @@ let
     qbittorrent = 8080;
     seerr = 5055;
     bazarr = 6767;
-    chaptarr = 8789;
     # Inside the namespaces only
     trawl = 8191;
   };
@@ -246,12 +236,6 @@ in
             BROWSER_COLD_BOOT = "true";
             BROWSER_IDLE_TIMEOUT_MS = toString (10 * 60 * 1000);
           };
-          # `media` and `downloads`' file system, mounted as one into containers
-          storage =
-            assert lib.assertMsg (
-              dirOf media == dirOf downloads
-            ) "<services/arr>: media and downloads must be in one folder (for the hardlinks)";
-            dirOf media;
           # The watchdog's state: the endpoint in use, and since when; back to
           # the first whenever the namespace starts
           watchdogState = "/run/vpn-watchdog";
@@ -375,7 +359,6 @@ in
                 (
                   arrKeys
                   ++ [
-                    "chaptarr-api-key"
                     # Made in Jellyfin (Dashboard → API Keys), for the rescans
                     "jellyfin-api-key"
                     # The indexers, as JSON (_tofu.nix)
@@ -396,14 +379,14 @@ in
               });
             # Each one's API key, as the environment variable that overrides
             # its config.xml
-            sops.templates = lib.genAttrs (map (a: "${a}-env") (arrApps ++ [ "chaptarr" ])) (
+            sops.templates = lib.genAttrs (map (a: "${a}-env") arrApps) (
               name:
               let
                 app = lib.removeSuffix "-env" name;
               in
               {
                 content = "${lib.toUpper app}__AUTH__APIKEY=${config.sops.placeholder."${app}-api-key"}";
-                restartUnits = [ (if app == "chaptarr" then "podman-chaptarr.service" else "${app}.service") ];
+                restartUnits = [ "${app}.service" ];
               }
             );
 
@@ -516,7 +499,6 @@ in
                   "radarr.service"
                   "prowlarr.service"
                   "jackett.service"
-                  "podman-chaptarr.service"
                 ];
                 restartTriggers = [ wiring ];
                 path = [
@@ -534,7 +516,7 @@ in
                   StateDirectoryMode = "0700";
                   WorkingDirectory = "/var/lib/arr-wiring";
                   UMask = "0077";
-                  # Chaptarr may still be starting, say
+                  # Prowlarr may still be starting, say
                   Restart = "on-failure";
                   RestartSec = "1min";
                 };
@@ -652,14 +634,6 @@ in
                 };
               };
 
-              podman-chaptarr = {
-                path = [ pkgs.getent ];
-                preStart = ''
-                  printf 'PUID=%s\nPGID=%s\n' "$(id -u chaptarr)" "$(getent group media | cut -d: -f3)" > /run/chaptarr-ids.env
-                '';
-                unitConfig.RequiresMountsFor = [ storage ];
-              };
-
               podman-trawl = {
                 bindsTo = [ "netns-${arrNs.name}.service" ];
                 partOf = [ "netns-${arrNs.name}.service" ];
@@ -690,48 +664,6 @@ in
               ++ map (ip: "--dns=${ip}") arrNs.dns;
             };
 
-            # Chaptarr: only a container upstream (no NixOS module or package).
-            # It runs as the chaptarr user and group media, given to its image
-            # as PUID/PGID when it starts (the group has no fixed gid). `media`
-            # and `downloads` share their parent, mounted as one: a hardlink
-            # can't cross two mounts, even on one file system.
-            virtualisation.oci-containers.containers.chaptarr = {
-              ##CHECK: github_release_newer(Chaptarr/chaptarr, v0.9.1000)
-              ## Update the tag and the digest to the latest release: the digest
-              ## is the image index's, `skopeo inspect --raw docker://IMAGE:TAG |
-              ## sha256sum`. It's beta software: read the release notes for
-              ## breaking changes first.
-              image = "docker.io/chaptarr/chaptarr:0.9.1000@sha256:bacb27cc04abe1900412df45ad5ad4e392368fe3e783012824b2ad768c72daa1";
-              environment = {
-                UMASK = "002";
-              }
-              // lib.optionalAttrs (config.time.timeZone != null) { TZ = config.time.timeZone; };
-              environmentFiles = [
-                "/run/chaptarr-ids.env"
-                config.sops.templates.chaptarr-env.path
-              ];
-              volumes = [
-                "/var/lib/chaptarr:/config"
-                "${storage}:${storage}"
-                # Its own resolv.conf: Podman copies the host's as the
-                # container starts, which at boot is before Tailscale has
-                # written its nameservers into it (leaving none, so no name
-                # ever resolved). Quad9, like `arr`; a store path, so a
-                # change recreates the container.
-                "${
-                  pkgs.writeText "chaptarr-resolv.conf" (lib.concatMapStrings (ip: "nameserver ${ip}\n") arrNs.dns)
-                }:/etc/resolv.conf:ro"
-              ];
-              extraOptions = [
-                "--network=host"
-                "--security-opt=no-new-privileges"
-              ];
-            };
-            users.users.chaptarr = {
-              isSystemUser = true;
-              group = "media";
-            };
-
             environment.etc."netns/${arrNs.name}/resolv.conf".text = ''
               # Quad9, reached through the NAT like the rest
               ${lib.concatMapStrings (ip: "nameserver ${ip}\n") arrNs.dns}'';
@@ -747,7 +679,6 @@ in
               "d ${downloads} 2775 ${host.owner} media -"
               "d ${media}/audiobooks 2775 ${host.owner} media -"
               "d ${media}/books 2775 ${host.owner} media -"
-              "d /var/lib/chaptarr 0750 chaptarr media -"
             ];
 
             networking.firewall = {
@@ -755,12 +686,11 @@ in
                 removeAttrs ports ([ "trawl" ] ++ lib.optional (!withVpn) "qbittorrent")
               );
 
-              # From the namespaces to here: Sonarr, Radarr and Chaptarr only
+              # From the namespaces to here: Sonarr and Radarr only
               # (Decypharr's and Prowlarr's calls to them)
               interfaces.${arrNs.veth}.allowedTCPPorts = [
                 ports.sonarr
                 ports.radarr
-                ports.chaptarr
               ];
 
               # Forwarded traffic of the namespaces, in arr-fwd:

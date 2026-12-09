@@ -143,14 +143,6 @@ in
       base_url = fromProwlarr ports.radarr;
       api_key = key "radarr-api-key";
     };
-    # Chaptarr, a Readarr fork, takes Readarr's sync
-    prowlarr_application_readarr.chaptarr = {
-      name = "Chaptarr";
-      sync_level = "fullSync";
-      prowlarr_url = localhost ports.prowlarr;
-      base_url = fromProwlarr ports.chaptarr;
-      api_key = key "chaptarr-api-key";
-    };
 
     prowlarr_indexer.indexer = {
       for_each = "\${{ for i in local.indexers : i.name => i }}";

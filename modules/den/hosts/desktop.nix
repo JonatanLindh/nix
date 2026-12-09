@@ -34,7 +34,10 @@
       # The NAS's path, so a copy of /var/lib/jellyfin works there
       (<services/jellyfin> { media = "/srv/storage/media"; })
       (<services/audiobookshelf> { media = "/srv/storage/media"; })
-      (<services/audiobookrequest> { media = "/srv/storage/media"; })
+      (<services/readmeabook> {
+        media = "/srv/storage/media";
+        downloads = "/srv/storage/downloads";
+      })
       (<services/arr> {
         media = "/srv/storage/media";
         downloads = "/srv/storage/downloads";

@@ -54,7 +54,7 @@ deploy host *args:
 sops-config:
     nix eval --raw .#sops.config > .sops.yaml
 
-# Copy Sonarr's, Radarr's, Prowlarr's, Chaptarr's and Jackett's API keys into secrets/arr.yaml (services/arr); a new key for one that has none yet
+# Copy Sonarr's, Radarr's, Prowlarr's and Jackett's API keys into secrets/arr.yaml (services/arr); a new key for one that has none yet
 arr-keys-import:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -64,7 +64,7 @@ arr-keys-import:
         sops set secrets/arr.yaml "[\"$name-api-key\"]" "\"$key\""
         echo "$name-api-key set"
     }
-    for app in sonarr:/var/lib/sonarr/.config/NzbDrone radarr:/var/lib/radarr/.config/Radarr prowlarr:/var/lib/private/prowlarr chaptarr:/var/lib/chaptarr; do
+    for app in sonarr:/var/lib/sonarr/.config/NzbDrone radarr:/var/lib/radarr/.config/Radarr prowlarr:/var/lib/private/prowlarr; do
         import "${app%%:*}" "$(sudo sed -n 's|.*<ApiKey>\(.*\)</ApiKey>.*|\1|p' "${app#*:}/config.xml" 2>/dev/null || true)"
     done
     import jackett "$(sudo python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("APIKey") or "")' /var/lib/jackett/.config/Jackett/ServerConfig.json 2>/dev/null || true)"
