@@ -38,7 +38,10 @@
 
           # WiFi speed is slow and crashes by default (https://bugzilla.kernel.org/show_bug.cgi?id=213381)
           # Tuning based on iwlwifi reference(https://wiki.archlinux.org/title/Network_configuration/Wireless#iwlwifi)
-          extraModprobeConfig = "options iwlwifi power_save=1 11n_disable=8";
+          # power_save=0: the driver turned it back on at every reconnect, overriding
+          # TLP's WIFI_PWR_ON_AC=off; incoming traffic then waited for the card to wake
+          # (60% loss, up to 600 ms on the LAN). TLP still decides AC vs battery.
+          extraModprobeConfig = "options iwlwifi power_save=0 11n_disable=8";
 
           kernelParams = [
             "snd_intel_dspcfg.dsp_driver=3"
