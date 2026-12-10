@@ -132,6 +132,12 @@ in
         };
       };
 
+      # Wi-Fi from a USB dongle until it's on Ethernet. The network is in
+      # /etc/wpa_supplicant/imperative.conf on the machine (from
+      # `wpa_passphrase`, installed with --extra-files), not here: the repo is
+      # public. Remove this, and that file, once it's wired.
+      networking.wireless.enable = true;
+
       zramSwap.enable = true;
 
       system.stateVersion = "27.05"; # initial nixos state
