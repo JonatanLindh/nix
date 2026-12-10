@@ -1,5 +1,6 @@
 # Spinning drives (the host's `hdds`): spun down after idleTime without access,
-# and watched by SMART without waking them.
+# and watched by SMART without waking them. `sudo hdd-check` vets drives
+# before they're used (check.sh): sector format, SMART, by-id names.
 { lib, ... }:
 let
   idleTime = 15 * 60;
@@ -44,7 +45,18 @@ in
         environment.systemPackages = [
           pkgs.hd-idle
           pkgs.sdparm
+          pkgs.sg3_utils
           pkgs.smartmontools
+          (pkgs.writeShellApplication {
+            name = "hdd-check";
+            runtimeInputs = with pkgs; [
+              gawk
+              sg3_utils
+              smartmontools
+              util-linux
+            ];
+            text = builtins.readFile ./check.sh;
+          })
         ];
       };
   };
