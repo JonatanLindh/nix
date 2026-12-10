@@ -2,25 +2,31 @@
 # and 6×4 TB SAS drives for storage: 4 data and 2 parity (storage/pool), spun
 # down when idle (hardware/hdd).
 #
-# Not installed yet. Install with nixos-anywhere, which partitions the NVMe
-# (disko, below) and copies in the host key that sshHostKey and sops expect:
+# Installed with nixos-anywhere from the minimal ISO, which partitions the
+# NVMe (disko, below) and copies in the host key that sshHostKey and sops
+# expect. A reinstall wipes the NVMe; it needs that key (or a new one, then
+# `just sops-config` and `sops updatekeys secrets/common.yaml`):
 #   nixos-anywhere --flake .#nas --extra-files <dir with etc/ssh/ssh_host_ed25519_key> \
-#     --generate-hardware-config nixos-generate-config hosts/nas/hardware-configuration.nix root@<ip>
+#     --generate-hardware-config nixos-generate-config hosts/nas/hardware-configuration.nix nixos@<ip>
+#
+# Until the drives are in, `drives` is empty: /srv/storage is the NVMe alone.
+# To add them (disko's format only creates what isn't there, so the NVMe and
+# anything already formatted are left alone):
+#   1. On the NAS, `sudo hdd-check` (hardware/hdd): their by-id names, and
+#      whether to reformat or test them first. Fill them in below.
+#   2. Deploy, then create their file systems:
+#        nixos-rebuild switch --flake .#nas --target-host nas --sudo
+#        ssh nas sudo $(nix build --print-out-paths .#nixosConfigurations.nas.config.system.build.formatScript)
+#      (`nix copy --to ssh://nas` that path first if the NAS doesn't have it.)
+#   3. Reboot, so the drives mount and get their pool/ folders before the
+#      pools start, then run the first `sudo snapraid sync` by hand.
 { __findFile, inputs, ... }:
 let
-  # The SAS drives by their /dev/disk/by-id name (`ls /dev/disk/by-id | grep -v part`
-  # on the machine). TODO: the real names once they're in it
+  # The SAS drives by their /dev/disk/by-id name (`sudo hdd-check` on the
+  # machine): 4 data, 2 parity. Empty until they're in (see above)
   drives = {
-    data = [
-      "CHANGEME-data1"
-      "CHANGEME-data2"
-      "CHANGEME-data3"
-      "CHANGEME-data4"
-    ];
-    parity = [
-      "CHANGEME-parity1"
-      "CHANGEME-parity2"
-    ];
+    data = [ ];
+    parity = [ ];
   };
 in
 {
