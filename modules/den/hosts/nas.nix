@@ -20,7 +20,12 @@
 #      (`nix copy --to ssh://nas` that path first if the NAS doesn't have it.)
 #   3. Reboot, so the drives mount and get their pool/ folders before the
 #      pools start, then run the first `sudo snapraid sync` by hand.
-{ __findFile, inputs, ... }:
+{
+  __findFile,
+  inputs,
+  lib,
+  ...
+}:
 let
   # The SAS drives by their /dev/disk/by-id name (`sudo hdd-check` on the
   # machine): 4 data, 2 parity. Empty until they're in (see above)
@@ -137,6 +142,101 @@ in
       # `wpa_passphrase`, installed with --extra-files), not here: the repo is
       # public. Remove this, and that file, once it's wired.
       networking.wireless.enable = true;
+
+      # The board's fan controller (nct6798, reached through ASUS's WMI), so
+      # its curves can go below the BIOS's 20%. fan-curves writes them to the
+      # chip at boot, which follows them on its own from then on: from the
+      # CPU's temperature (temp_sel 8, PECI), as the BIOS's do. Measured
+      # 2026-12-10, pwm out of 255:
+      #   1  CPU cooler (FROZN A620): 500 rpm at 20 and below, stops at 5 and
+      #      only starts again from 15, so its curve never goes below 25
+      #   2  case fans, 4 Arctic P14 Pro on one hub (front ×2, rear, bottom
+      #      onto the SAS card): 285 rpm at 0, never stop
+      # When the SAS drives are in, the case fans should follow their
+      # temperature too, which the chip can't see.
+      boot.kernelModules = [ "nct6775" ];
+
+      systemd.services.fan-curves =
+        let
+          # pwm channel: pwm to start a stopped fan, and up to 5 points of
+          # [ °C pwm ]. Below the first point's temperature the chip holds
+          # the first point's pwm, so that's the lowest it goes. (Its floor
+          # setting doesn't stick: written 25, it reads back 0.)
+          fans = {
+            "1" = {
+              start = 40;
+              curve = [
+                [
+                  40
+                  25
+                ]
+                [
+                  55
+                  51
+                ]
+                [
+                  70
+                  128
+                ]
+                [
+                  80
+                  200
+                ]
+                [
+                  90
+                  255
+                ]
+              ];
+            };
+            "2" = {
+              start = 40;
+              curve = [
+                [
+                  40
+                  0
+                ]
+                [
+                  55
+                  25
+                ]
+                [
+                  70
+                  80
+                ]
+                [
+                  80
+                  180
+                ]
+                [
+                  90
+                  255
+                ]
+              ];
+            };
+          };
+          write = n: fan: ''
+            echo ${toString fan.start} >"$h/pwm${n}_start"
+            ${lib.concatImapStrings (i: point: ''
+              echo ${toString (builtins.elemAt point 0 * 1000)} >"$h/pwm${n}_auto_point${toString i}_temp"
+              echo ${toString (builtins.elemAt point 1)} >"$h/pwm${n}_auto_point${toString i}_pwm"
+            '') fan.curve}
+            echo 5 >"$h/pwm${n}_enable" # the chip's curve (Smart Fan IV)
+          '';
+        in
+        {
+          description = "Set the fan controller's curves";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "systemd-modules-load.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            name=$(grep -lx nct6798 /sys/class/hwmon/hwmon*/name)
+            h=''${name%/name}
+            ${lib.concatStrings (lib.mapAttrsToList write fans)}
+          '';
+        };
 
       zramSwap.enable = true;
 
