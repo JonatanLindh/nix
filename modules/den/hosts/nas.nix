@@ -15,7 +15,7 @@
 #   1. On the NAS, `sudo hdd-check` (hardware/hdd): their by-id names, and
 #      whether to reformat or test them first. Fill them in below.
 #   2. Deploy, then create their file systems:
-#        nixos-rebuild switch --flake .#nas --target-host nas --sudo
+#        just deploy nas
 #        ssh nas sudo $(nix build --print-out-paths .#nixosConfigurations.nas.config.system.build.formatScript)
 #      (`nix copy --to ssh://nas` that path first if the NAS doesn't have it.)
 #   3. Reboot, so the drives mount and get their pool/ folders before the
