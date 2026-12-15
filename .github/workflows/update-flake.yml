@@ -222,7 +222,10 @@ jobs:
 
             For each entry in checks-todo.md:
             - Carry out its instructions, then delete the `##CHECK:` line and
-              the `##` instruction lines under it.
+              the `##` instruction lines under it, unless they say to keep the
+              marker: a marker that watches for new releases stays, with its
+              version argument set to the release you updated to, so it keeps
+              watching. Keep its instruction lines as they are.
             - An entry without instructions means: the check names what was
               being waited for (a nixpkgs PR, a firmware file, ...), and the
               code the marker sits on is the workaround for it. Read that code
