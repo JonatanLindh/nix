@@ -7,7 +7,9 @@ what to do once the check is true; the update-flake workflow hands true
 markers to Claude. Without instructions, Claude works out the fix from the
 code the marker sits on (e.g. a nixpkgs input pinned for one PR and the
 packages taken from it). For a marker that should only be reported, say so:
-`## Report only, change nothing.`
+`## Report only, change nothing.` A marker that watches for new releases
+and should survive the update says `## Keep this marker, with its tag set to
+the new release.`
 
   > ##CHECK: nixpkgs_locked(456789) && !nixpkgs_unstable(567890)
   > ## Drop the overrideAttrs below and patches/foo.patch.

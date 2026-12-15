@@ -85,7 +85,9 @@ stale. A `##CHECK:` marker for an input goes above its declaration.
   unknown (network error etc.) never counts as true.
 - The `##` lines directly below the marker are its instructions; the first
   line that isn't a `##` comment ends them. A marker that should only be
-  reported says so: `## Report only, change nothing.`
+  reported says so: `## Report only, change nothing.` One that watches for
+  releases and must outlive the update (bump the version, keep watching)
+  says `## Keep this marker, with its tag set to the new release.`
 - The marker must start its line (after indentation). Markdown files are
   not scanned, so examples there are safe; elsewhere, don't start an
   example line with `##CHECK:` or it becomes a real marker.
