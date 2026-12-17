@@ -72,6 +72,8 @@ hl.config({
     },
     misc = {
         disable_hyprland_logo = true,
+        -- A lock screen that restarts (the shell's, after a crash) takes the lock back over.
+        allow_session_lock_restore = true,
         key_press_enables_dpms  = true,
         mouse_move_enables_dpms = true,
     },
@@ -189,11 +191,14 @@ hl.window_rule({
 })
 
 -- Layer rules
+-- The shell animates its own surfaces (packages/shell/src/leave.rs): Hyprland's fades would
+-- run over its own when one panel replaces another, and fade translucent glass out long before
+-- opaque icons. Not the session menu: its whole-screen blur is the compositor's, and only the
+-- compositor can fade it.
 hl.layer_rule({
-    name         = "shell-panel-blur",
-    match        = { namespace = "^shell$" },
-    blur_popups  = true,
-    ignore_alpha = 0.2,
+    name    = "shell-no-anim",
+    match   = { namespace = "^(shell|shell:(calendar|sound|network|bluetooth|power|tailscale|picker|host|agents|tray|history|launcher|shelf|osd|notifications)|shell-screenshot)$" },
+    no_anim = true,
 })
 
 -- Input devices

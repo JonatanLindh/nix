@@ -109,13 +109,23 @@ pub fn name(file: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// $XDG_STATE_HOME/shelf: the saved items and the results.
+/// $XDG_STATE_HOME/shelf: the saved items and the results. A development copy run with
+/// `SHELL_STATE_DIR` keeps its shelf there instead ([`testing`]).
 pub fn state_dir() -> anyhow::Result<PathBuf> {
+    if let Some(dir) = env::var_os("SHELL_STATE_DIR") {
+        return Ok(PathBuf::from(dir).join("shelf"));
+    }
     let base = match env::var_os("XDG_STATE_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(env::var_os("HOME").context("HOME isn't set")?).join(".local/state"),
     };
     Ok(base.join("shelf"))
+}
+
+/// A development copy (`SHELL_STATE_DIR` set): it keeps to its own state and doesn't take
+/// Taildrop deliveries, which would leave the running shell's shelf without them.
+pub fn testing() -> bool {
+    env::var_os("SHELL_STATE_DIR").is_some()
 }
 
 /// Where results live: the shelf's own files, deleted once they're taken off it

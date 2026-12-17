@@ -6,7 +6,9 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use gpui::{Context, Rgba};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
@@ -17,8 +19,9 @@ const HISTORY: usize = 16;
 /// Shown before anything has been picked.
 const FALLBACK: &str = "#6fd3c9";
 
-#[derive(Default)]
-pub struct Picker {
+/// The picker's state, as the views show it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct State {
     pub slot_shown: bool,
     /// Newest first, "#rrggbb".
     pub history: Vec<String>,
@@ -26,8 +29,13 @@ pub struct Picker {
     /// `current` was picked this session (not chosen from history, nor picked before).
     pub fresh: bool,
     pub error: Option<String>,
-    /// hyprpicker is running.
-    picking: bool,
+}
+
+impl State {
+    /// The current colour, "#rrggbb".
+    pub fn hex(&self) -> &str {
+        self.history.get(self.current).map_or(FALLBACK, String::as_str)
+    }
 }
 
 /// What's kept across restarts.
@@ -38,36 +46,47 @@ struct Saved {
     history: Vec<String>,
 }
 
-impl Picker {
-    pub fn new() -> Self {
-        let saved = load();
-        Self {
-            slot_shown: saved.slot_shown,
-            history: saved.history.into_iter().filter(|c| is_hex(c)).collect(),
-            ..Self::default()
-        }
-    }
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// hyprpicker is running.
+static PICKING: AtomicBool = AtomicBool::new(false);
+static SINK: OnceLock<Box<dyn Fn(State) + Send + Sync>> = OnceLock::new();
 
-    /// The current colour, "#rrggbb".
-    pub fn hex(&self) -> &str {
-        self.history
-            .get(self.current)
-            .map_or(FALLBACK, String::as_str)
-    }
+/// Loads what was saved, and tells `sink` the state now and on every change.
+pub fn watch(sink: impl Fn(State) + Send + Sync + 'static) {
+    let saved = load();
+    *STATE.lock().unwrap() = Some(State {
+        slot_shown: saved.slot_shown,
+        history: saved.history.into_iter().filter(|c| is_hex(c)).collect(),
+        ..State::default()
+    });
+    let _ = SINK.set(Box::new(sink));
+    change(|_| {});
+}
 
-    /// Runs hyprpicker, which copies the hex itself (`-a`) and prints it, or nothing when
-    /// cancelled with escape.
-    pub fn pick(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        cx.notify();
-        if self.picking {
-            return;
-        }
-        self.picking = true;
+fn change(f: impl FnOnce(&mut State)) {
+    let state = {
+        let mut guard = STATE.lock().unwrap();
+        let Some(state) = guard.as_mut() else { return };
+        f(state);
+        state.clone()
+    };
+    if let Some(sink) = SINK.get() {
+        sink(state);
+    }
+}
+
+/// Runs hyprpicker, which copies the hex itself (`-a`) and prints it, or nothing when cancelled
+/// with Escape.
+pub fn pick() {
+    change(|s| s.error = None);
+    if PICKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    runtime::detach(async {
         let run = async {
             // With -a, hyprpicker leaves a wl-copy serving the clipboard, which inherits its
-            // stderr; tokio's `output()` always pipes stderr, which would then not reach EOF
-            // until something else took the clipboard. So only stdout is read.
+            // stderr; reading stderr would then not reach EOF until something else took the
+            // clipboard. So only stdout is read.
             let mut child = tokio::process::Command::new("hyprpicker")
                 .args(["-a", "-f", "hex"])
                 .stdin(Stdio::null())
@@ -81,78 +100,75 @@ impl Picker {
             child.wait().await?;
             std::io::Result::Ok(out)
         };
-        runtime::then(cx, run, |this, output, cx| {
-            this.picking = false;
-            match output {
-                Ok(out) => {
-                    if let Some(hex) = find_hex(&out) {
-                        this.record(hex);
-                    }
+        let output = run.await;
+        PICKING.store(false, Ordering::SeqCst);
+        change(|s| match output {
+            Ok(out) => {
+                if let Some(hex) = find_hex(&out) {
+                    record(s, hex);
                 }
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    this.error = Some("hyprpicker isn't installed".into());
-                }
-                Err(e) => this.error = Some(format!("hyprpicker: {e}")),
             }
-            cx.notify();
+            Err(e) if e.kind() == ErrorKind::NotFound => s.error = Some("hyprpicker isn't installed".into()),
+            Err(e) => s.error = Some(format!("hyprpicker: {e}")),
         });
-    }
+    });
+}
 
-    fn record(&mut self, hex: String) {
-        self.history.retain(|c| *c != hex);
-        self.history.insert(0, hex);
-        self.history.truncate(HISTORY);
-        self.current = 0;
-        self.fresh = true;
-        self.slot_shown = true;
-        self.save();
-    }
+fn record(s: &mut State, hex: String) {
+    s.history.retain(|c| *c != hex);
+    s.history.insert(0, hex);
+    s.history.truncate(HISTORY);
+    s.current = 0;
+    s.fresh = true;
+    s.slot_shown = true;
+    save(s);
+}
 
-    pub fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.current = index;
-        self.fresh = false;
-        cx.notify();
-    }
+pub fn select(index: usize) {
+    change(|s| {
+        s.current = index;
+        s.fresh = false;
+    });
+}
 
-    /// Empties the history but for the current colour.
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.history = vec![self.hex().to_string()];
-        self.current = 0;
-        self.save();
-        cx.notify();
-    }
+/// Empties the history but for the current colour.
+pub fn clear() {
+    change(|s| {
+        s.history = vec![s.hex().to_string()];
+        s.current = 0;
+        save(s);
+    });
+}
 
-    /// Takes the slot out of the bar, until the next pick.
-    pub fn remove(&mut self, cx: &mut Context<Self>) {
-        self.slot_shown = false;
-        self.save();
-        cx.notify();
-    }
+/// Takes the slot out of the bar, until the next pick.
+pub fn remove() {
+    change(|s| {
+        s.slot_shown = false;
+        save(s);
+    });
+}
 
-    fn save(&self) {
-        let Some(path) = path() else { return };
-        let saved = Saved {
-            slot_shown: self.slot_shown,
-            history: self.history.clone(),
-        };
-        let result = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                std::fs::write(&path, serde_json::to_string(&saved).unwrap_or_default())
-            });
-        if let Err(e) = result {
-            eprintln!("picker: saving {}: {e}", path.display());
-        }
+fn save(s: &State) {
+    let Some(path) = path() else { return };
+    let saved = Saved { slot_shown: s.slot_shown, history: s.history.clone() };
+    let result = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, serde_json::to_string(&saved).unwrap_or_default()));
+    if let Err(e) = result {
+        eprintln!("picker: saving {}: {e}", path.display());
     }
 }
 
 /// Puts `text` on the clipboard.
 pub fn copy(text: String) {
-    runtime::detach(async move { super::spawn("wl-copy", &["--", &text]).await });
+    if let Err(e) = std::process::Command::new("wl-copy").args(["--", &text]).spawn() {
+        eprintln!("wl-copy: {e}");
+    }
 }
 
+/// `SHELL_STATE_DIR` overrides the directory, so a development copy keeps its own.
 fn path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SHELL_STATE_DIR") {
+        return Some(PathBuf::from(dir).join("picker.json"));
+    }
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
@@ -183,16 +199,21 @@ fn find_hex(text: &str) -> Option<String> {
     })
 }
 
-/// "#rrggbb" as a colour.
-pub fn color(hex: &str) -> Rgba {
+/// "#rrggbb" as a colour (rune's linear `Color`).
+pub fn color(hex: &str) -> rune::Color {
+    rune::color::hex(hex).unwrap_or(rune::Color::BLACK)
+}
+
+/// "#rrggbb" as sRGB components, 0–1.
+fn srgb(hex: &str) -> (f32, f32, f32) {
     let value = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
-    gpui::rgb(value)
+    let c = |shift: u32| ((value >> shift) & 0xff) as f32 / 255.0;
+    (c(16), c(8), c(0))
 }
 
 /// The colour in the formats offered for copying, as (name, value).
 pub fn formats(hex: &str) -> [(&'static str, String); 4] {
-    let c = color(hex);
-    let (rn, gn, bn) = (c.r, c.g, c.b);
+    let (rn, gn, bn) = srgb(hex);
     let [r, g, b] = [rn, gn, bn].map(|x| (x * 255.).round() as u8);
     // JavaScript's Math.round, which the QML used: halves round up.
     let round = |x: f32| (x + 0.5).floor();

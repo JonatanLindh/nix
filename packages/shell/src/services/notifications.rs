@@ -95,7 +95,7 @@ pub fn skip_ids(id: u32) {
 
 pub fn watch() -> futures::channel::mpsc::Receiver<Event> {
     crate::runtime::stream(16, async |out| {
-        super::supervise("notifications", Duration::from_secs(10), out, serve).await
+        crate::runtime::supervise("notifications", Duration::from_secs(10), out, serve).await
     })
 }
 

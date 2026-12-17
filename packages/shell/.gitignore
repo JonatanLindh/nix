@@ -15,5 +15,5 @@ devenv.local.yaml
 # pre-commit
 .pre-commit-config.yaml
 
-# Patched crates, linked from the Nix store by devenv
+# Patched rune, linked from the Nix store by devenv
 .patched/

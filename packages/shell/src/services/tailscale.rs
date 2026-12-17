@@ -58,6 +58,8 @@ pub struct Peer {
     pub exit_option: bool,
     /// It is our exit node.
     pub exit_active: bool,
+    /// When it was last on the tailnet (only known for one that's offline).
+    pub last_seen: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Something served on the tailnet, or funnelled to the internet.
@@ -273,6 +275,11 @@ fn peers(status: &Value) -> Vec<Peer> {
             online: p["Online"].as_bool().unwrap_or(false),
             exit_option: p["ExitNodeOption"].as_bool().unwrap_or(false),
             exit_active: p["ExitNode"].as_bool().unwrap_or(false),
+            last_seen: chrono::DateTime::parse_from_rfc3339(text(&p["LastSeen"]))
+                .ok()
+                .map(|t| t.to_utc())
+                // Never seen is the zero time.
+                .filter(|t| t.timestamp() > 0),
         })
         .filter(|p| !p.node.name.starts_with("funnel-ingress-node"))
         .collect();

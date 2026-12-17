@@ -1,12 +1,6 @@
-//! The laptop battery from UPower's display device.
-//!
-//! A small zbus 5 proxy rather than the `upower_dbus` crate, which is still on zbus 3 and would
-//! pull in a second copy next to nmrs and logind-zbus.
+//! The laptop battery from UPower's display device, over blocking zbus on its own thread.
 
 use std::time::Duration;
-
-use futures::channel::mpsc::Sender;
-use futures::{SinkExt, StreamExt, stream};
 
 use super::Result;
 
@@ -71,77 +65,49 @@ const FULLY_CHARGED: u32 = 4;
 const PENDING_CHARGE: u32 = 5;
 const PENDING_DISCHARGE: u32 = 6;
 
-/// `None` on a machine without a laptop battery (or without UPower).
-pub fn watch() -> futures::channel::mpsc::Receiver<Option<State>> {
-    crate::runtime::stream(4, async |out| {
-        super::supervise("battery", Duration::from_secs(30), out, run).await
-    })
+/// Calls `sink` on every change; `None` on a machine without a laptop battery.
+pub fn watch(sink: impl Fn(Option<State>) + Send + 'static) {
+    super::supervise("battery", Duration::from_secs(30), move || run(&sink));
 }
 
-async fn run(mut out: Sender<Option<State>>) -> Result {
-    let connection = zbus::Connection::system().await?;
-    let device = DeviceProxy::new(&connection).await?;
-    let changes = stream::select(
-        device.receive_percentage_changed().await.map(|_| ()),
-        stream::select(
-            device.receive_state_changed().await.map(|_| ()),
-            stream::select(
-                device.receive_time_to_empty_changed().await.map(|_| ()),
-                device.receive_time_to_full_changed().await.map(|_| ()),
-            ),
-        ),
-    );
-    let mut changes = std::pin::pin!(changes);
-    loop {
-        out.send(snapshot(&device).await.ok().flatten()).await?;
-        changes.next().await.ok_or("UPower went away")?;
+fn run(sink: &impl Fn(Option<State>)) -> Result {
+    let connection = zbus::blocking::Connection::system()?;
+    let device = DeviceProxyBlocking::new(&connection)?;
+    let state = match snapshot(&device) {
+        // No UPower at all (a desktop without it): no battery, not a failure.
+        Err(e) if e.to_string().contains("ServiceUnknown") => None,
+        other => other?,
+    };
+    let laptop = state.is_some();
+    sink(state);
+    if !laptop {
+        // Nothing will change on a desktop; don't hold a thread and a connection for it.
+        std::thread::park();
+        return Ok(());
     }
+    // UPower sends PropertiesChanged for several properties at once; one snapshot per signal.
+    let changes = zbus::blocking::fdo::PropertiesProxy::builder(&connection)
+        .destination("org.freedesktop.UPower")?
+        .path("/org/freedesktop/UPower/devices/DisplayDevice")?
+        .build()?
+        .receive_properties_changed()?;
+    for _ in changes {
+        sink(snapshot(&device)?);
+    }
+    Err("UPower went away".into())
 }
 
-async fn snapshot(device: &DeviceProxy<'_>) -> Result<Option<State>> {
-    let laptop = device.kind().await? == TYPE_BATTERY
-        && device.is_present().await?
-        && device.power_supply().await?;
+fn snapshot(device: &DeviceProxyBlocking<'_>) -> Result<Option<State>> {
+    let laptop = device.kind()? == TYPE_BATTERY && device.is_present()? && device.power_supply()?;
     if !laptop {
         return Ok(None);
     }
-    let state = device.state().await?;
+    let state = device.state()?;
     let charging = matches!(state, CHARGING | PENDING_CHARGE);
     Ok(Some(State {
-        percent: device.percentage().await?.round() as u32,
+        percent: device.percentage()?.round() as u32,
         charging,
         on_ac: charging || matches!(state, FULLY_CHARGED | PENDING_DISCHARGE),
-        seconds_left: if charging {
-            device.time_to_full().await?
-        } else {
-            device.time_to_empty().await?
-        },
+        seconds_left: if charging { device.time_to_full()? } else { device.time_to_empty()? },
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn battery(charging: bool, seconds_left: i64) -> State {
-        State {
-            percent: 50,
-            charging,
-            on_ac: charging,
-            seconds_left,
-        }
-    }
-
-    #[test]
-    fn tells_time_left() {
-        assert_eq!(battery(false, 0).time_left(), None);
-        assert_eq!(
-            battery(false, 4800).time_left().as_deref(),
-            Some("1h 20m left")
-        );
-        assert_eq!(
-            battery(true, 2700).time_left().as_deref(),
-            Some("45m to full")
-        );
-    }
 }

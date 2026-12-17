@@ -1,27 +1,27 @@
-//! Screenshots and screen recordings (Screenshot.qml): the capture overlay's state, saving a shot
-//! cut from the overlay's frozen frame or recording with wf-recorder, and the notification
-//! afterwards (click opens it in Gradia; Copy text runs the shelf's OCR; Add to shelf
-//! puts it on the shelf). The overlay itself, one window per monitor, is in [`overlay`].
+//! Screenshots and screen recordings (Screenshot.qml): the capture overlays' shared state,
+//! saving a shot cut from an overlay's frozen frame or recording with wf-recorder, and the
+//! notification afterwards (click opens it in Gradia; Copy text runs the shelf's OCR; Add to
+//! shelf puts it on the shelf). The overlay itself, one per monitor, is in [`overlay`].
 //!
 //! Opened by `shell msg screenshot` (or `screenshot-window`, `screenshot-screen`); while a
 //! recording runs, those stop it instead, as does the bar's recording indicator.
 
 pub mod geometry;
-mod overlay;
+pub(crate) mod overlay;
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use gpui::component::Root;
-use gpui::{App, AppContext, Context, Entity, Global, Task, WindowHandle, div, prelude::*, px};
+use rune::OverlayHandle;
 
+use crate::bar::Bar;
+use crate::runtime;
 use crate::services::screenshot::{self as capture, Snapshot};
-use crate::ui::{bar_button, hstack, label};
-use crate::{runtime, theme};
 use geometry::Rect;
+use overlay::Overlay;
 
 /// What the capture takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +29,14 @@ pub enum Mode {
     Selection,
     Screen,
     Window,
+}
+
+/// The toolbar's choices, the same on every monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    pub mode: Mode,
+    pub video: bool,
+    pub pointer: bool,
 }
 
 /// What a recording records.
@@ -41,250 +49,299 @@ enum Target {
 /// How long the overlay gets to leave the screen before a recording starts, so it isn't in it.
 const SETTLE: Duration = Duration::from_millis(180);
 
-pub struct Screenshot {
-    /// The overlay is up, or about to be (its stills are being taken).
+struct Model {
+    /// The overlays are up, or about to be (their stills are being taken).
     active: bool,
-    /// Counts openings, so a slow snapshot doesn't show after the overlay closed or reopened,
+    /// Counts openings, so a slow snapshot doesn't show after the overlays closed or reopened,
     /// and so each has its own stills.
     opening: u64,
-    pub mode: Mode,
-    pub video: bool,
-    pub pointer: bool,
+    settings: Settings,
     /// The monitor whose overlay last saw the pointer move; only it highlights a window, as
     /// leaving one overlay for another doesn't reliably tell the first.
-    pub pointer_monitor: Option<String>,
+    pointer_monitor: Option<String>,
     /// The last selection per monitor, in its logical coordinates, so the next capture starts
     /// from it (like GNOME's).
-    selections: HashMap<String, Rect>,
-    snapshot: Option<Arc<Snapshot>>,
-    windows: Vec<WindowHandle<Root>>,
-    recording: Option<Recording>,
+    selections: BTreeMap<String, Rect>,
+    overlays: Vec<OverlayHandle<Overlay>>,
+    /// wf-recorder's pid while a recording runs.
+    recording: Option<u32>,
 }
 
-struct Recording {
-    pid: u32,
-    since: Instant,
-    /// Redraws the bar's indicator every second.
-    _tick: Task<()>,
+static MODEL: Mutex<Model> = Mutex::new(Model {
+    active: false,
+    opening: 0,
+    settings: Settings { mode: Mode::Selection, video: false, pointer: false },
+    pointer_monitor: None,
+    selections: BTreeMap::new(),
+    overlays: Vec::new(),
+    recording: None,
+});
+
+fn model() -> std::sync::MutexGuard<'static, Model> {
+    MODEL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-struct GlobalScreenshot(Entity<Screenshot>);
-
-impl Global for GlobalScreenshot {}
-
-impl Screenshot {
-    /// The one instance, made on first use.
-    pub fn global(cx: &mut App) -> Entity<Self> {
-        if let Some(g) = cx.try_global::<GlobalScreenshot>() {
-            return g.0.clone();
+/// The overlay as a window on a made-up 1280×720 monitor (a gradient for the screen, two
+/// windows), for `SHELL_PREVIEW=1 … --window screenshot --snap/--script/--tree`. Capturing in it
+/// would cut from stills that aren't there: scripts shouldn't press the shutter.
+pub fn preview() -> rune::WindowSpec<Overlay> {
+    use crate::services::screenshot::{Monitor, Still};
+    let init = || {
+        let (w, h) = (1280u32, 720u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(&[(40 + x * 120 / w) as u8, (60 + y * 100 / h) as u8, 110, 255]);
+            }
         }
-        let entity = cx.new(|_| Self {
-            active: false,
-            opening: 0,
-            mode: Mode::Selection,
-            video: false,
-            pointer: false,
-            pointer_monitor: None,
-            selections: HashMap::new(),
-            snapshot: None,
-            windows: Vec::new(),
-            recording: None,
-        });
-        cx.set_global(GlobalScreenshot(entity.clone()));
-        entity
-    }
-
-    /// From a keybind: opens the overlay in `mode`, or stops the recording if one runs.
-    pub fn open(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.recording.is_some() {
-            self.stop(cx);
-            return;
-        }
-        self.mode = mode;
-        cx.notify();
-        if self.active {
-            return;
-        }
-        self.active = true;
-        self.opening += 1;
-        let opening = self.opening;
-        runtime::then(
-            cx,
-            capture::snapshot(capture::stills_dir(opening)),
-            move |this, snapshot, cx| {
-                if this.active && this.opening == opening {
-                    this.show(snapshot, cx);
-                } else {
-                    runtime::detach(capture::forget_stills(opening));
-                }
-            },
-        );
-    }
-
-    /// Opens an overlay window on every monitor grim took.
-    fn show(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
-        if snapshot.stills.is_empty() {
-            self.active = false;
-            runtime::detach(capture::note(
-                "Screenshot failed".into(),
-                "Couldn't capture the screen".into(),
-            ));
-            return;
-        }
-        let snapshot = Arc::new(snapshot);
-        self.snapshot = Some(snapshot.clone());
-        let model = cx.entity();
-        // After this update: the overlays read the model as they're built.
-        cx.defer(move |cx| {
-            let windows = overlay::open_all(&model, &snapshot, cx);
-            model.update(cx, |this, cx| {
-                // Closed again while they opened.
-                if !this.active {
-                    windows
-                        .into_iter()
-                        .for_each(|w| crate::shell::close_window(w, cx));
-                    return;
-                }
-                this.windows = windows;
-                cx.notify();
-            });
-        });
-    }
-
-    /// Closes the overlay without capturing.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.active {
-            runtime::detach(capture::forget_stills(self.opening));
-        }
-        self.hide(cx);
-    }
-
-    /// Takes the overlay off the screen, leaving its stills.
-    fn hide(&mut self, cx: &mut Context<Self>) {
-        self.active = false;
-        self.snapshot = None;
-        for window in self.windows.drain(..) {
-            crate::shell::close_window(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn remember(&mut self, monitor: &str, sel: Option<Rect>) {
-        match sel {
-            Some(sel) => self.selections.insert(monitor.to_string(), sel),
-            None => self.selections.remove(monitor),
+        let pixels = rune::Pixels::new();
+        pixels.set(w, h, rgba);
+        let still = Still { plain: pixels.clone(), pointer: pixels, plain_path: PathBuf::new(), pointer_path: PathBuf::new(), width: w };
+        let monitor = Monitor { name: "preview".into(), x: 0.0, y: 0.0, w: w as f32, h: h as f32, focused: true };
+        let windows = vec![Rect::new(80.0, 60.0, 520.0, 380.0), Rect::new(660.0, 120.0, 540.0, 460.0)];
+        let mode = match std::env::var("SHELL_PREVIEW_MODE").as_deref() {
+            Ok("screen") => Mode::Screen,
+            Ok("window") => Mode::Window,
+            _ => Mode::Selection,
         };
-    }
+        Overlay::new(monitor, still, windows, Settings { mode, video: false, pointer: false }, None)
+    };
+    let mut spec = rune::AppSpec::new("screenshot", (1280.0, 720.0), init, overlay::view);
+    spec.on_key = Some(overlay::on_key);
+    rune::WindowSpec::new("screenshot", spec)
+}
 
-    /// Saves the part `crop` (physical pixels) of the still at `still`, copies it to the
-    /// clipboard, then announces it.
-    fn save_frozen(&mut self, still: PathBuf, crop: (u32, u32, u32, u32), cx: &mut Context<Self>) {
-        let opening = self.opening;
-        self.hide(cx);
-        let file = capture::pictures_dir().join(format!(
-            "Screenshot from {}.png",
-            geometry::stamp(chrono::Local::now())
-        ));
-        let saved = file.clone();
-        let save = async move {
-            let result = capture::save(still, crop, saved).await;
+/// From a keybind: opens the overlays in `mode`, or stops the recording if one runs.
+pub fn open(mode: Mode) {
+    let opening = {
+        let mut m = model();
+        if m.recording.is_some() {
+            drop(m);
+            stop();
+            return;
+        }
+        m.settings.mode = mode;
+        if m.active {
+            drop(m);
+            settings_changed();
+            return;
+        }
+        m.active = true;
+        m.opening += 1;
+        m.opening
+    };
+    runtime::detach(async move {
+        let snapshot = capture::snapshot(capture::stills_dir(opening)).await;
+        let current = {
+            let m = model();
+            m.active && m.opening == opening
+        };
+        if current {
+            show(snapshot);
+        } else {
             capture::forget_stills(opening).await;
-            result.map_err(|e| e.to_string())
-        };
-        runtime::then(cx, save, move |this, result, cx| match result {
-            Ok(()) => this.announce(file, false, cx),
-            Err(e) => runtime::detach(capture::note(
-                "Screenshot failed".into(),
-                format!("Saving the capture failed: {e}"),
-            )),
-        });
-    }
-
-    /// Records `target` once the overlay is off the screen.
-    fn record(&mut self, target: Target, cx: &mut Context<Self>) {
-        self.close(cx);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |this, cx| this.start_recording(target, cx));
-        })
-        .detach();
-    }
-
-    fn start_recording(&mut self, target: Target, cx: &mut Context<Self>) {
-        let file = capture::videos_dir().join(format!(
-            "Screencast from {}.mp4",
-            geometry::stamp(chrono::Local::now())
-        ));
-        let target = match target {
-            Target::Output(name) => vec!["-o".to_string(), name],
-            Target::Area(rect) => vec!["-g".to_string(), geometry::geometry(rect)],
-        };
-        let child = std::fs::create_dir_all(capture::videos_dir()).and_then(|()| {
-            std::process::Command::new("wf-recorder")
-                .arg("-f")
-                .arg(&file)
-                .args(&target)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-        });
-        let mut child = match child {
-            Ok(child) => child,
-            Err(e) => {
-                runtime::detach(capture::note(
-                    "Recording failed".into(),
-                    format!("wf-recorder: {e}"),
-                ));
-                return;
-            }
-        };
-        let tick = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
-                    break;
-                }
-            }
-        });
-        self.recording = Some(Recording {
-            pid: child.id(),
-            since: Instant::now(),
-            _tick: tick,
-        });
-        cx.notify();
-        let wait = async move { tokio::task::spawn_blocking(move || child.wait()).await };
-        runtime::then(cx, wait, move |this, _, cx| {
-            this.recording = None;
-            cx.notify();
-            // wf-recorder finishes the file on SIGINT; it exits 0, 130 or 255 then.
-            if file.exists() {
-                this.announce(file, true, cx);
-            } else {
-                runtime::detach(capture::note(
-                    "Recording failed".into(),
-                    "wf-recorder didn't write a file".into(),
-                ));
-            }
-        });
-    }
-
-    /// Stops the recording; wf-recorder finishes the file on SIGINT.
-    pub fn stop(&mut self, _: &mut Context<Self>) {
-        if let Some(recording) = &self.recording {
-            let pid = recording.pid.to_string();
-            runtime::detach(async move { crate::services::spawn("kill", &["-INT", &pid]).await });
         }
-    }
+    });
+}
 
-    /// The notification about `file`, and whichever of its actions is picked.
-    fn announce(&mut self, file: PathBuf, video: bool, cx: &mut Context<Self>) {
-        let shown = file.clone();
-        runtime::then(cx, capture::notify(shown, video), move |_, action, _| {
-            if let Some(action) = action {
-                act(&action, &file, video);
-            }
+/// An overlay on every monitor grim took.
+fn show(mut snapshot: Snapshot) {
+    if snapshot.stills.is_empty() {
+        model().active = false;
+        runtime::detach(capture::note("Screenshot failed".into(), "Couldn't capture the screen".into()));
+        return;
+    }
+    let Some(app) = crate::screens::app() else { return };
+    let (settings, selections) = {
+        let m = model();
+        (m.settings, m.selections.clone())
+    };
+    let mut overlays = Vec::new();
+    for monitor in snapshot.monitors {
+        let Some(still) = snapshot.stills.remove(&monitor.name) else { continue };
+        let Some(screen) = crate::screens::on(Some(&monitor.name)).filter(|s| s.name().as_deref() == Some(monitor.name.as_str())) else {
+            continue;
+        };
+        let state = Overlay::new(monitor.clone(), still, snapshot.windows.clone(), settings, selections.get(&monitor.name).copied());
+        let target = screen.target;
+        let focused = monitor.focused;
+        let handle = app.overlay(move || (overlay::spec(target, focused), state));
+        let me = handle.clone();
+        handle.update(move |o, _| o.me = Some(me));
+        handle.show();
+        if focused {
+            handle.request_keys();
+        }
+        overlays.push(handle);
+    }
+    let mut m = model();
+    // Closed again while they opened.
+    if !m.active {
+        overlays.iter().for_each(OverlayHandle::close);
+        return;
+    }
+    m.overlays = overlays;
+}
+
+/// Closes the overlays without capturing.
+pub fn close() {
+    let opening = {
+        let m = model();
+        m.active.then_some(m.opening)
+    };
+    if let Some(opening) = opening {
+        runtime::detach(capture::forget_stills(opening));
+    }
+    hide();
+}
+
+/// Takes the overlays off the screen, leaving their stills.
+fn hide() {
+    let overlays = {
+        let mut m = model();
+        m.active = false;
+        m.pointer_monitor = None;
+        std::mem::take(&mut m.overlays)
+    };
+    for overlay in overlays {
+        overlay.close();
+    }
+}
+
+/// Changes the toolbar's choices on every monitor.
+fn set(f: impl FnOnce(&mut Settings)) {
+    f(&mut model().settings);
+    settings_changed();
+}
+
+fn settings_changed() {
+    let (settings, overlays) = {
+        let m = model();
+        (m.settings, m.overlays.clone())
+    };
+    for overlay in overlays {
+        overlay.update_if(move |o, _| {
+            let changed = o.settings != settings;
+            o.settings = settings;
+            changed
         });
+    }
+}
+
+/// The pointer moved on `monitor`'s overlay.
+fn pointer_on(monitor: &str) {
+    let overlays = {
+        let mut m = model();
+        if m.pointer_monitor.as_deref() == Some(monitor) {
+            return;
+        }
+        m.pointer_monitor = Some(monitor.to_string());
+        m.overlays.clone()
+    };
+    for overlay in overlays {
+        let monitor = monitor.to_string();
+        overlay.update(move |o, _| o.here = o.monitor.name == monitor);
+    }
+}
+
+fn remember(monitor: &str, sel: Option<Rect>) {
+    let mut m = model();
+    match sel {
+        Some(sel) => m.selections.insert(monitor.to_string(), sel),
+        None => m.selections.remove(monitor),
+    };
+}
+
+/// Saves the part `crop` (physical pixels) of the still at `still`, copies it to the
+/// clipboard, then announces it.
+fn save_frozen(still: PathBuf, crop: (u32, u32, u32, u32)) {
+    let opening = model().opening;
+    hide();
+    let file = capture::pictures_dir().join(format!("Screenshot from {}.png", geometry::stamp(chrono::Local::now())));
+    runtime::detach(async move {
+        let result = capture::save(still, crop, file.clone()).await;
+        capture::forget_stills(opening).await;
+        match result {
+            Ok(()) => announce(file, false).await,
+            Err(e) => capture::note("Screenshot failed".into(), format!("Saving the capture failed: {e}")).await,
+        }
+    });
+}
+
+/// Records `target` once the overlays are off the screen.
+fn record(target: Target) {
+    close();
+    std::thread::spawn(move || {
+        std::thread::sleep(SETTLE);
+        start_recording(target);
+    });
+}
+
+fn start_recording(target: Target) {
+    let file = capture::videos_dir().join(format!("Screencast from {}.mp4", geometry::stamp(chrono::Local::now())));
+    let target = match target {
+        Target::Output(name) => vec!["-o".to_string(), name],
+        Target::Area(rect) => vec!["-g".to_string(), geometry::geometry(rect)],
+    };
+    let child = std::fs::create_dir_all(capture::videos_dir()).and_then(|()| {
+        std::process::Command::new("wf-recorder")
+            .arg("-f")
+            .arg(&file)
+            .args(&target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+    });
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            runtime::detach(capture::note("Recording failed".into(), format!("wf-recorder: {e}")));
+            return;
+        }
+    };
+    model().recording = Some(child.id());
+    let since = Instant::now();
+    tell_bars(Some(0));
+    // The bar's indicator counts up each second until wf-recorder exits.
+    std::thread::spawn(move || {
+        let mut shown = 0;
+        while let Ok(None) = child.try_wait() {
+            std::thread::sleep(Duration::from_millis(250));
+            let seconds = since.elapsed().as_secs();
+            if seconds != shown && model().recording.is_some() {
+                shown = seconds;
+                tell_bars(Some(seconds));
+            }
+        }
+        model().recording = None;
+        tell_bars(None);
+        // wf-recorder finishes the file on SIGINT; it exits 0, 130 or 255 then.
+        if file.exists() {
+            runtime::detach(announce(file, true));
+        } else {
+            runtime::detach(capture::note("Recording failed".into(), "wf-recorder didn't write a file".into()));
+        }
+    });
+}
+
+/// The bars' recording indicator: seconds so far, or `None` when nothing records.
+fn tell_bars(seconds: Option<u64>) {
+    crate::screens::set("recording", |s| &s.bar, move |b: &mut Bar| b.recording = seconds);
+}
+
+/// Stops the recording; wf-recorder finishes the file on SIGINT.
+pub fn stop() {
+    if let Some(pid) = model().recording {
+        let pid = pid.to_string();
+        runtime::detach(async move { crate::services::spawn("kill", &["-INT", &pid]).await });
+    }
+}
+
+/// The notification about `file`, and whichever of its actions is picked.
+async fn announce(file: PathBuf, video: bool) {
+    if let Some(action) = capture::notify(file.clone(), video).await {
+        act(&action, &file, video);
     }
 }
 
@@ -295,8 +352,7 @@ fn act(action: &str, file: &Path, video: bool) {
     } else if action == "ocr" {
         // The shelf's OCR tool: the text goes on the clipboard, and a notification says so.
         runtime::detach(async move {
-            let outcome =
-                crate::services::shelf::run_action("ocr".into(), String::new(), vec![path]).await;
+            let outcome = crate::services::shelf::run_action("ocr".into(), String::new(), vec![path]).await;
             match outcome.copy {
                 Some(text) => {
                     crate::services::picker::copy(text);
@@ -311,19 +367,4 @@ fn act(action: &str, file: &Path, video: bool) {
             crate::services::spawn(&command[0], &args).await;
         });
     }
-}
-
-/// The bar's recording indicator while a recording runs: a red dot and the time so far. A click
-/// stops it.
-pub fn indicator(cx: &mut App) -> Option<impl IntoElement + use<>> {
-    let model = Screenshot::global(cx);
-    let since = model.read(cx).recording.as_ref()?.since;
-    let dot = div().size(px(9.)).rounded(px(4.5)).bg(theme::WARN);
-    let time =
-        label(geometry::elapsed(since.elapsed().as_secs()), theme::TEXT).font_family(theme::MONO);
-    Some(
-        bar_button("recording", hstack(6.).child(dot).child(time))
-            .rest(theme::alpha(theme::WARN, 0.22))
-            .on_click(move |_, cx| model.update(cx, |s, cx| s.stop(cx))),
-    )
 }
