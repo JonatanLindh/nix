@@ -97,6 +97,8 @@ impl Position {
 
     /// How long until the position reaches its next whole second, for a clock showing seconds
     /// to tick on time. `None` while it isn't moving.
+    // Unused here: the sound panel ticks once a second (see `tick_elapsed` in main.rs).
+    #[allow(dead_code)]
     pub fn until_next_second(&self, now: Instant) -> Option<Duration> {
         if !self.playing || self.rate.is_nan() || self.rate <= 0. {
             return None;
@@ -118,7 +120,7 @@ impl Position {
 /// The current track, or `None` while no player has one.
 pub fn watch() -> futures::channel::mpsc::Receiver<Option<Track>> {
     crate::runtime::stream(4, async |out| {
-        super::supervise("media", Duration::from_secs(5), out, run).await
+        crate::runtime::supervise("media", Duration::from_secs(5), out, run).await
     })
 }
 

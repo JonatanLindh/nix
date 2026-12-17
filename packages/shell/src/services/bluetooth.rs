@@ -10,7 +10,7 @@ use futures::stream::SelectAll;
 use futures::{SinkExt, Stream, StreamExt};
 
 use super::Result;
-use crate::theme;
+use crate::theme::P;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
@@ -39,13 +39,13 @@ impl State {
     }
 
     /// The bar icon's colour: faint while off, blue while something is connected.
-    pub fn color(&self) -> gpui::Rgba {
+    pub fn color(&self) -> rune::Color {
         if !self.powered {
-            theme::alpha(theme::TEXT, 0.42)
+            P.text.alpha(0.42)
         } else if self.connected() {
-            theme::BLUETOOTH
+            P.bluetooth
         } else {
-            theme::TEXT
+            P.text
         }
     }
 }
@@ -75,7 +75,7 @@ pub fn device_icon(bluez: &str) -> &'static str {
 /// `None` while there is no adapter.
 pub fn watch() -> futures::channel::mpsc::Receiver<Option<State>> {
     crate::runtime::stream(4, async |out| {
-        super::supervise("bluetooth", Duration::from_secs(10), out, run).await
+        crate::runtime::supervise("bluetooth", Duration::from_secs(10), out, run).await
     })
 }
 

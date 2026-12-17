@@ -1,30 +1,29 @@
-//! The on-screen display (Osd.qml): a glass pill (icon, 5% steps, number) at the bottom of the
-//! focused monitor for a moment after the volume, mute or brightness changes, whatever changed
-//! it (keys, the bar's wheel, another app).
+//! The on-screen display: a glass pill (icon, 5% steps, number) at the bottom of the focused
+//! monitor for a moment after the volume, mute or brightness changes, whatever changed it (keys,
+//! the bar's wheel, another app).
 //!
 //! Only changes of a value it has already seen count, so startup and switching the output device
 //! stay quiet. It stays out of the way while the bar's panel with the matching slider (sound,
-//! power) is open there, and takes no input at all.
+//! power) is open there, and takes no input at all. One overlay per monitor; the model decides
+//! which one shows.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui::component::Root;
-use gpui::{
-    Bounds, Context, Entity, Pixels, Size, WindowBackgroundAppearance, WindowHandle, canvas, div,
-    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    prelude::*,
-    px,
+use rune::{
+    DisplayTarget, El, ExclusiveZone, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, Transition, WaylandLayer, el,
+    row, text,
 };
 
-use crate::panel::PanelKind;
-use crate::services::Services;
-use crate::services::audio::DeviceId;
-use crate::shell::{display_named, open_layer};
-use crate::ui::{glass, hstack, icon};
-use crate::{theme, wayland};
+use crate::icons::icon;
+use crate::panel::Kind as PanelKind;
+use crate::services::audio::{self, DeviceId};
+use crate::services::brightness;
+use crate::theme::{self, P};
 
-const WIDTH: f32 = 380.;
-const HEIGHT: f32 = 58.;
+const WIDTH: f32 = 380.0;
+const HEIGHT: f32 = 58.0;
 const SEGMENTS: usize = 20;
 /// Changes are ignored this long after startup or a device change: those jump the value too.
 const SETTLE: Duration = Duration::from_millis(1500);
@@ -32,31 +31,34 @@ const SETTLE: Duration = Duration::from_millis(1500);
 const SHOWN: Duration = Duration::from_millis(1200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+enum Kind {
     Volume,
     Brightness,
 }
 
-/// Where it goes.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Place {
-    /// The focused monitor.
-    pub monitor: Option<String>,
-    /// The panel open on its bar.
-    pub panel: Option<PanelKind>,
-}
-
 /// What it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Reading {
+pub struct Reading {
     kind: Kind,
     percent: u32,
     muted: bool,
 }
 
+/// One monitor's pill.
+#[derive(Default)]
 pub struct Osd {
-    services: Services,
-    shown: Option<Kind>,
+    reading: Option<Reading>,
+    /// On its way out (`leave`): the pill is drawn without its blur, then goes.
+    leaving: bool,
+}
+
+impl Osd {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+struct Model {
     armed: bool,
     /// Bumped by each settle and each show, so only the latest timer acts.
     settles: u64,
@@ -65,304 +67,228 @@ pub struct Osd {
     output: Option<(DeviceId, u32, bool)>,
     /// The backlight as last seen: device, percent.
     backlight: Option<(String, u32)>,
-    place: Place,
-    /// The window (`None` while it opens) and the monitor it's on.
-    window: Option<(Option<WindowHandle<Root>>, String)>,
-    _observers: Vec<gpui::Subscription>,
+    shown: Option<Reading>,
+    focused: Option<String>,
+    /// The panel open on each monitor's bar.
+    panels: BTreeMap<String, PanelKind>,
+    has_backlight: bool,
+    /// The monitor whose pill is showing.
+    showing: Option<Option<String>>,
 }
 
-impl Osd {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let services = Services::get(cx);
-        let observers = vec![
-            cx.observe(&services.audio, |osd, _, cx| osd.audio_changed(cx)),
-            cx.observe(&services.brightness, |osd, _, cx| {
-                osd.brightness_changed(cx)
-            }),
-        ];
-        let mut osd = Self {
-            services,
-            shown: None,
-            armed: false,
-            settles: 0,
-            shows: 0,
-            output: None,
-            backlight: None,
-            place: Place::default(),
-            window: None,
-            _observers: observers,
+static MODEL: Mutex<Model> = Mutex::new(Model {
+    armed: false,
+    settles: 0,
+    shows: 0,
+    output: None,
+    backlight: None,
+    shown: None,
+    focused: None,
+    panels: BTreeMap::new(),
+    has_backlight: false,
+    showing: None,
+});
+
+/// Centred at the bottom, over everything, ignoring exclusive zones; never takes input.
+pub fn spec(display: DisplayTarget) -> OverlaySpec<Osd> {
+    OverlaySpec::new("shell:osd", (WIDTH, HEIGHT), view)
+        .options(OverlayOptions { display, input: OverlayInput::None, ..Default::default() })
+        .edge(ScreenEdge::Bottom)
+        .margin(96.0)
+        .wayland_layer(WaylandLayer::Overlay)
+        .exclusive_zone(ExclusiveZone::Ignore)
+}
+
+/// Starts listening, after a moment for the services' first readings.
+pub fn install() {
+    settle();
+}
+
+/// Ignores changes for a moment.
+fn settle() {
+    let settle = {
+        let mut m = MODEL.lock().unwrap();
+        m.armed = false;
+        m.settles += 1;
+        m.settles
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(SETTLE);
+        let mut m = MODEL.lock().unwrap();
+        if m.settles == settle {
+            m.armed = true;
+        }
+    });
+}
+
+/// The sound server's state changed.
+pub fn audio(state: Option<&audio::State>) {
+    let now = state.and_then(|s| Some((s.output.as_ref()?.id, s.percent(), s.muted())));
+    let before = std::mem::replace(&mut MODEL.lock().unwrap().output, now);
+    match (before, now) {
+        (Some((was, ..)), Some((id, ..))) if was != id => settle(),
+        (Some(before), Some((_, percent, muted))) if before != now.unwrap() => show(Reading { kind: Kind::Volume, percent, muted }),
+        (None, Some(_)) => settle(),
+        _ => {}
+    }
+}
+
+/// The backlight changed.
+pub fn brightness(state: Option<&brightness::State>) {
+    // Without its maximum the percentage means nothing.
+    let now = state.filter(|s| s.max > 1).map(|s| (s.device.clone(), s.percent()));
+    let before = {
+        let mut m = MODEL.lock().unwrap();
+        m.has_backlight = state.is_some();
+        std::mem::replace(&mut m.backlight, now.clone())
+    };
+    match (before, now) {
+        (Some((was, _)), Some((device, _))) if was != device => settle(),
+        (Some(before), Some(now)) if before != now => show(Reading { kind: Kind::Brightness, percent: now.1, muted: false }),
+        _ => {}
+    }
+}
+
+/// Focus moved to `monitor`.
+pub fn focused(monitor: Option<String>) {
+    MODEL.lock().unwrap().focused = monitor;
+    sync();
+}
+
+/// The panel open on `monitor`'s bar changed.
+pub fn panel(monitor: Option<String>, open: Option<PanelKind>) {
+    let Some(monitor) = monitor else { return };
+    {
+        let mut m = MODEL.lock().unwrap();
+        match open {
+            Some(kind) => m.panels.insert(monitor, kind),
+            None => m.panels.remove(&monitor),
         };
-        osd.settle(cx);
-        osd
-    }
-
-    fn audio_changed(&mut self, cx: &mut Context<Self>) {
-        let now = self
-            .services
-            .audio
-            .read(cx)
-            .state
-            .as_ref()
-            .and_then(|s| Some((s.output.as_ref()?.id, s.percent(), s.muted())));
-        let before = std::mem::replace(&mut self.output, now);
-        match (before, now) {
-            (Some((was, ..)), Some((id, ..))) if was != id => self.settle(cx),
-            (Some(before), Some(now)) if before != now => self.show(Kind::Volume, cx),
-            (None, Some(_)) => self.settle(cx),
-            _ => {}
+        if m.shown.is_some_and(|r| m.covered(r.kind)) {
+            m.shown = None;
         }
     }
+    sync();
+}
 
-    fn brightness_changed(&mut self, cx: &mut Context<Self>) {
-        let now = self
-            .services
-            .brightness
-            .read(cx)
-            .state
-            .as_ref()
-            // Without its maximum the percentage means nothing.
-            .filter(|s| s.max > 1)
-            .map(|s| (s.device.clone(), s.percent()));
-        let before = std::mem::replace(&mut self.backlight, now.clone());
-        match (before, now) {
-            (Some((was, _)), Some((device, _))) if was != device => self.settle(cx),
-            (Some(before), Some(now)) if before != now => self.show(Kind::Brightness, cx),
-            _ => {}
-        }
-    }
-
-    /// Ignores changes for a moment.
-    fn settle(&mut self, cx: &mut Context<Self>) {
-        self.armed = false;
-        self.settles += 1;
-        let settle = self.settles;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |osd, _| {
-                if osd.settles == settle {
-                    osd.armed = true;
-                }
-            });
-        })
-        .detach();
-    }
-
+impl Model {
     /// The real slider is on screen already.
-    fn covered(&self, kind: Kind, cx: &gpui::App) -> bool {
+    fn covered(&self, kind: Kind) -> bool {
+        let open = self.focused.as_ref().and_then(|f| self.panels.get(f));
         match kind {
-            Kind::Volume => self.place.panel == Some(PanelKind::Audio),
-            Kind::Brightness => {
-                self.place.panel == Some(PanelKind::Power)
-                    && self.services.brightness.read(cx).state.is_some()
-            }
+            Kind::Volume => open == Some(&PanelKind::Sound),
+            Kind::Brightness => open == Some(&PanelKind::Power) && self.has_backlight,
         }
-    }
-
-    fn show(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        if !self.armed || self.covered(kind, cx) {
-            return;
-        }
-        self.shown = Some(kind);
-        self.shows += 1;
-        let show = self.shows;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SHOWN).await;
-            let _ = this.update(cx, |osd, cx| {
-                if osd.shows == show {
-                    osd.shown = None;
-                    osd.sync_window(cx);
-                }
-            });
-        })
-        .detach();
-        self.sync_window(cx);
-        cx.notify();
-    }
-
-    fn reading(&self, cx: &gpui::App) -> Option<Reading> {
-        let kind = self.shown?;
-        Some(match kind {
-            Kind::Volume => {
-                let audio = self.services.audio.read(cx).state.as_ref()?;
-                Reading {
-                    kind,
-                    percent: audio.percent(),
-                    muted: audio.muted(),
-                }
-            }
-            Kind::Brightness => Reading {
-                kind,
-                percent: self.services.brightness.read(cx).state.as_ref()?.percent(),
-                muted: false,
-            },
-        })
-    }
-
-    /// Where it goes, when focus moves or a panel opens or closes.
-    pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
-        if self.place != place {
-            self.place = place;
-            if self.shown.is_some_and(|kind| self.covered(kind, cx)) {
-                self.shown = None;
-            }
-            self.sync_window(cx);
-        }
-    }
-
-    /// On the focused monitor while something is shown.
-    fn sync_window(&mut self, cx: &mut Context<Self>) {
-        let want = self.shown.and(self.place.monitor.clone());
-        if self.window.as_ref().map(|(_, m)| m) == want.as_ref() {
-            return;
-        }
-        if let Some((Some(window), _)) = self.window.take() {
-            let _ = window.update(cx, |_, window, _| wayland::forget(window));
-            crate::shell::close_window(window, cx);
-        }
-        let Some(monitor) = want else {
-            return;
-        };
-        // Opened once this update is over: the view reads this as it opens.
-        self.window = Some((None, monitor.clone()));
-        let model = cx.entity();
-        cx.defer(move |cx| {
-            let display = display_named(&monitor, cx);
-            let opened = open_layer(
-                cx,
-                display,
-                layer(),
-                Size::new(px(WIDTH), px(HEIGHT)),
-                WindowBackgroundAppearance::Transparent,
-                |_, cx| {
-                    let model = model.clone();
-                    cx.new(|cx| View::new(model, cx)).into()
-                },
-            );
-            let window = match opened {
-                Ok(window) => window,
-                Err(e) => return eprintln!("osd: opening its window: {e:#}"),
-            };
-            model.update(cx, |osd, cx| match &mut osd.window {
-                Some((slot @ None, on)) if *on == monitor => *slot = Some(window),
-                // Moved on while it opened.
-                _ => crate::shell::close_window(window, cx),
-            });
-        });
     }
 }
 
-/// Centred at the bottom, over everything, ignoring exclusive zones; never takes the keyboard.
-fn layer() -> LayerShellOptions {
-    LayerShellOptions {
-        namespace: "shell:osd".into(),
-        layer: Layer::Overlay,
-        // Anchored to the bottom edge only, so the compositor centres it horizontally.
-        anchor: Anchor::BOTTOM,
-        exclusive_zone: Some(px(-1.)),
-        margin: Some((px(0.), px(0.), px(96.), px(0.))),
-        keyboard_interactivity: KeyboardInteractivity::None,
-        ..Default::default()
+fn show(reading: Reading) {
+    let show = {
+        let mut m = MODEL.lock().unwrap();
+        if !m.armed || m.covered(reading.kind) {
+            return;
+        }
+        m.shown = Some(reading);
+        m.shows += 1;
+        m.shows
+    };
+    sync();
+    std::thread::spawn(move || {
+        std::thread::sleep(SHOWN);
+        {
+            let mut m = MODEL.lock().unwrap();
+            if m.shows != show {
+                return;
+            }
+            m.shown = None;
+        }
+        sync();
+    });
+}
+
+/// The pill on the focused monitor while something is shown; its reading in every overlay.
+fn sync() {
+    let overlays = crate::screens::with(|screens| screens.iter().map(|s| (s.name(), s.osd.clone())).collect::<Vec<_>>());
+    let (want, reading, changed) = {
+        let mut m = MODEL.lock().unwrap();
+        let want = m.shown.map(|_| m.focused.clone().or_else(|| overlays.first().and_then(|(n, _)| n.clone())));
+        let changed = m.showing != want;
+        m.showing = want.clone();
+        (want, m.shown, changed)
+    };
+    for (monitor, overlay) in &overlays {
+        let here = want.as_ref() == Some(monitor);
+        // Kept while leaving, so the pill fades out as it was.
+        overlay.update(move |o, tx| {
+            if here {
+                o.leaving = false;
+            } else if changed {
+                o.leaving = true;
+            }
+            if let Some(reading) = reading.filter(|_| here) {
+                // The meter springs between steps; showing it springs nothing.
+                if o.reading.is_none() {
+                    tx.instant();
+                }
+                o.reading = Some(reading);
+            }
+        });
+        if changed {
+            if here {
+                overlay.show();
+            } else {
+                crate::leave::leave(overlay.clone(), |o| o.leaving, |o| o.reading = None, |_| {});
+            }
+        }
     }
 }
 
 /// How many of the meter's segments are lit for `percent`.
 fn lit(percent: u32) -> usize {
-    let value = (percent.min(100) as f32 / 100.).clamp(0., 1.);
-    (0..SEGMENTS)
-        .filter(|i| (i + 1) as f32 / SEGMENTS as f32 <= value + 0.0001)
-        .count()
+    let value = (percent.min(100) as f32 / 100.0).clamp(0.0, 1.0);
+    (0..SEGMENTS).filter(|i| (i + 1) as f32 / SEGMENTS as f32 <= value + 0.0001).count()
 }
 
-struct View {
-    model: Entity<Osd>,
-    /// Bounds last given to the compositor for the blur.
-    blurred: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-    _observer: gpui::Subscription,
-}
-
-impl View {
-    fn new(model: Entity<Osd>, cx: &mut Context<Self>) -> Self {
-        Self {
-            _observer: cx.observe(&model, crate::ui::redraw),
-            model,
-            blurred: Default::default(),
-        }
-    }
-}
-
-impl Render for View {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(reading) = self.model.read(cx).reading(cx) else {
-            return div().into_any_element();
+fn view(s: &Osd, _: &mut rune::Cx<Osd>) -> El {
+    let blur = !s.leaving;
+    let Some(reading) = s.reading else { return el() };
+    let ink = if reading.muted { P.text_dim } else { P.text };
+    let name = match reading.kind {
+        _ if reading.muted => "volume-mute",
+        Kind::Volume => "volume",
+        Kind::Brightness => "sun",
+    };
+    let on = lit(reading.percent);
+    // 20 segments in 5% steps; muted dims the lit ones.
+    let meter = row().grow(1.0).gap(3.0).children((0..SEGMENTS).map(|i| {
+        let radius = if i == 0 || i == SEGMENTS - 1 { 7.0 } else { 3.0 };
+        let color = match (i < on, reading.muted) {
+            (true, false) => P.white,
+            (true, true) => P.white.alpha(0.32),
+            (false, _) => P.track,
         };
-        let blurred = self.blurred.clone();
-        // Blur behind the pill; clicks go straight through.
-        let apply = canvas(
-            move |bounds, window, _| {
-                if blurred.get() != Some(bounds) {
-                    window.set_input_region(Some(&[]));
-                    wayland::set_blur(window, &[(bounds, HEIGHT / 2.)]);
-                    blurred.set(Some(bounds));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-
-        let ink = if reading.muted {
-            theme::TEXT_DIM
-        } else {
-            theme::TEXT
-        };
-        let name = match reading.kind {
-            _ if reading.muted => "volume-mute",
-            Kind::Volume => "volume",
-            Kind::Brightness => "sun",
-        };
-        let on = lit(reading.percent);
-        // 20 segments in 5% steps (StepMeter.qml); muted dims the lit ones.
-        let meter = hstack(3.).flex_1().children((0..SEGMENTS).map(|i| {
-            let radius = if i == 0 || i == SEGMENTS - 1 { 7. } else { 3. };
-            let color = match (i < on, reading.muted) {
-                (true, false) => theme::WHITE,
-                (true, true) => theme::alpha(theme::WHITE, 0.32),
-                (false, _) => theme::TRACK,
-            };
-            div().flex_1().h(px(18.)).rounded(px(radius)).bg(color)
-        }));
-        let number = div()
-            .flex_none()
-            .w(px(48.))
-            .flex()
-            .justify_end()
-            .text_color(ink)
-            .child(if reading.muted {
-                "Muted".to_string()
-            } else {
-                reading.percent.to_string()
-            });
-
-        crate::ui::root()
-            .child(
-                glass(HEIGHT / 2.)
-                    .relative()
-                    .size_full()
-                    .child(
-                        hstack(14.)
-                            .size_full()
-                            .pl(px(18.))
-                            .pr(px(20.))
-                            .child(icon(name, 20., ink))
-                            .child(meter)
-                            .child(number),
-                    )
-                    .child(apply),
-            )
-            .into_any_element()
-    }
+        el().key(format!("seg-{i}")).grow(1.0).h(18.0).radius(radius).fill(color).motion(theme::QUICK)
+    }));
+    let number = row()
+        .w(48.0)
+        .justify_end()
+        .child(text(if reading.muted { "Muted".to_string() } else { reading.percent.to_string() }).font(theme::BODY).color(ink));
+    let pill = row()
+        .key("pill")
+        .w_full()
+        .h_full()
+        .center_y()
+        .gap(14.0)
+        .pl(18.0)
+        .pr(20.0)
+        .radius(HEIGHT / 2.0)
+        .fill(P.glass)
+        .border(1.0, P.glass_border)
+        .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
+        .child(icon(name, 20.0).color(ink))
+        .child(meter)
+        .child(number);
+    if blur { pill.system_material(rune::SystemMaterial::Glass) } else { pill }
 }
 
 #[cfg(test)]

@@ -1,14 +1,11 @@
-//! The tokio runtime the services run on.
-//!
-//! gpui has its own executor, but bluer, nmrs, zbus and the rest want tokio. Services run here
-//! and talk to the UI through futures channels and join handles, which any executor can await:
-//! a gpui task awaits a [`spawn`]ed future or reads a [`stream`] without knowing about tokio.
+//! The async runtime for the services that want one (MPRIS over async zbus). Most services are
+//! plain threads; this is for the ones written around async APIs, kept as they were.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use futures::channel::mpsc;
 use tokio::runtime::Runtime;
-use tokio::task::JoinHandle;
 
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
@@ -19,13 +16,19 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .expect("tokio runtime")
 });
 
-/// Runs `future` on the services runtime. The handle resolves to its output from any executor.
-pub fn spawn<F>(future: F) -> JoinHandle<F::Output>
+/// Runs `future` on the services runtime.
+pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
     RUNTIME.spawn(future)
+}
+
+/// Runs `future` on the services runtime and waits for it (only off the runtime's threads: the
+/// launcher's headless preview).
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    RUNTIME.block_on(future)
 }
 
 /// Runs `future` on the services runtime and forgets it.
@@ -38,10 +41,7 @@ where
 
 /// A stream of what `produce` sends, run on the services runtime with a channel of `capacity`.
 /// `produce` stops (its sends fail) once the receiver is dropped.
-pub fn stream<T, Fut>(
-    capacity: usize,
-    produce: impl FnOnce(mpsc::Sender<T>) -> Fut,
-) -> mpsc::Receiver<T>
+pub fn stream<T, Fut>(capacity: usize, produce: impl FnOnce(mpsc::Sender<T>) -> Fut) -> mpsc::Receiver<T>
 where
     T: Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
@@ -51,21 +51,43 @@ where
     rx
 }
 
-/// Runs `future` on the services runtime, then hands its output to `apply` on the entity behind
-/// `cx`, back on the UI thread. Nothing happens if the entity is gone by then.
-pub fn then<E, R>(
-    cx: &mut gpui::Context<E>,
-    future: impl Future<Output = R> + Send + 'static,
-    apply: impl FnOnce(&mut E, R, &mut gpui::Context<E>) + 'static,
-) where
-    E: 'static,
-    R: Send + 'static,
-{
-    let task = spawn(future);
-    cx.spawn(async move |this, cx| {
-        if let Ok(output) = task.await {
-            let _ = this.update(cx, |entity, cx| apply(entity, output, cx));
+/// Hands each item of `stream` to `sink`, on the services runtime.
+pub fn forward<T: Send + 'static>(stream: mpsc::Receiver<T>, sink: impl Fn(T) + Send + 'static) {
+    use futures::StreamExt;
+    detach(async move {
+        let mut stream = stream;
+        while let Some(item) = stream.next().await {
+            sink(item);
         }
-    })
-    .detach();
+    });
+}
+
+/// [`forward`] for an unbounded channel.
+pub fn forward_unbounded<T: Send + 'static>(stream: mpsc::UnboundedReceiver<T>, sink: impl Fn(T) + Send + 'static) {
+    use futures::StreamExt;
+    detach(async move {
+        let mut stream = stream;
+        while let Some(item) = stream.next().await {
+            sink(item);
+        }
+    });
+}
+
+/// Runs `run` for as long as anyone listens on `out`, restarting it `retry` after it fails, so a
+/// daemon that restarts or starts late is picked up again. Logs each distinct failure once.
+pub async fn supervise<T, Fut>(name: &str, retry: Duration, out: mpsc::Sender<T>, run: impl Fn(mpsc::Sender<T>) -> Fut)
+where
+    Fut: Future<Output = crate::services::Result>,
+{
+    let mut last_error = String::new();
+    while !out.is_closed() {
+        if let Err(e) = run(out.clone()).await {
+            let e = e.to_string();
+            if e != last_error {
+                eprintln!("{name}: {e}");
+                last_error = e;
+            }
+        }
+        tokio::time::sleep(retry).await;
+    }
 }

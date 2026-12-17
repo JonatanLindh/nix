@@ -6,9 +6,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 
-use gpui::RenderImage;
+use rune::Pixels;
 use serde::Deserialize;
 
 use super::{Result, hyprland};
@@ -20,13 +19,16 @@ pub struct Monitor {
     pub name: String,
     pub x: f32,
     pub y: f32,
+    /// Its size in logical pixels.
+    pub w: f32,
+    pub h: f32,
     pub focused: bool,
 }
 
 /// One monitor's full-resolution stills, with and without the pointer.
 pub struct Still {
-    pub plain: Arc<RenderImage>,
-    pub pointer: Arc<RenderImage>,
+    pub plain: Pixels,
+    pub pointer: Pixels,
     /// Where they are on disk, to cut screenshots from.
     pub plain_path: PathBuf,
     pub pointer_path: PathBuf,
@@ -67,11 +69,16 @@ fn home() -> PathBuf {
 /// The monitors, the windows on show and a still of every monitor, taken before anything of
 /// ours is on screen.
 pub async fn snapshot(dir: PathBuf) -> Snapshot {
-    let (monitors, clients) = match tokio::try_join!(
-        hyprland::query::<Vec<HyprMonitor>>("j/monitors"),
-        hyprland::query::<Vec<Client>>("j/clients"),
-    ) {
-        Ok(lists) => lists,
+    let lists = tokio::task::spawn_blocking(|| -> Result<(Vec<HyprMonitor>, Vec<Client>)> {
+        Ok((hyprland::query("j/monitors")?, hyprland::query("j/clients")?))
+    })
+    .await;
+    let (monitors, clients) = match lists {
+        Ok(Ok(lists)) => lists,
+        Ok(Err(e)) => {
+            eprintln!("screenshot: asking Hyprland: {e}");
+            (Vec::new(), Vec::new())
+        }
         Err(e) => {
             eprintln!("screenshot: asking Hyprland: {e}");
             (Vec::new(), Vec::new())
@@ -90,6 +97,8 @@ pub async fn snapshot(dir: PathBuf) -> Snapshot {
             name: m.name,
             x: m.x as f32,
             y: m.y as f32,
+            w: logical(m.width, m.height, m.transform, m.scale).0,
+            h: logical(m.width, m.height, m.transform, m.scale).1,
             focused: m.focused,
         })
         .collect();
@@ -134,7 +143,7 @@ async fn take_stills(dir: &Path, name: String) -> Option<(String, Still)> {
             }
         }
     }
-    let decode = |path: PathBuf| tokio::task::spawn_blocking(move || load_bgra(&path));
+    let decode = |path: PathBuf| tokio::task::spawn_blocking(move || load_rgba(&path));
     let (plain, pointer) = tokio::join!(decode(plain_path.clone()), decode(pointer_path.clone()));
     let (Ok(Some((width, plain))), Ok(Some((_, pointer)))) = (plain, pointer) else {
         eprintln!("screenshot: reading the stills of {name}");
@@ -152,20 +161,24 @@ async fn take_stills(dir: &Path, name: String) -> Option<(String, Still)> {
     ))
 }
 
-/// A PPM still as an image gpui can draw, with its width.
-fn load_bgra(path: &Path) -> Option<(u32, Arc<RenderImage>)> {
+/// A PPM still as pixels rune can draw, with its width.
+fn load_rgba(path: &Path) -> Option<(u32, Pixels)> {
     let bytes = std::fs::read(path).ok()?;
     let (width, height, rgb) = parse_ppm(&bytes)?;
-    // gpui wants BGRA.
-    let mut bgra = Vec::with_capacity(rgb.len() / 3 * 4);
+    let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
     for px in rgb.as_chunks::<3>().0 {
-        bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
     }
-    let buffer = ::image::RgbaImage::from_raw(width, height, bgra)?;
-    Some((
-        width,
-        Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)])),
-    ))
+    let pixels = Pixels::new();
+    pixels.set(width, height, rgba);
+    Some((width, pixels))
+}
+
+/// A monitor's logical size: its mode turned by its transform, over its scale.
+fn logical(width: i32, height: i32, transform: i32, scale: f64) -> (f32, f32) {
+    let (w, h) = if transform % 2 == 1 { (height, width) } else { (width, height) };
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    ((w as f64 / scale) as f32, (h as f64 / scale) as f32)
 }
 
 /// A binary PPM (P6, 8 bits) as `(width, height, RGB bytes)`, as grim writes them.
@@ -334,6 +347,14 @@ struct HyprMonitor {
     name: String,
     x: i32,
     y: i32,
+    #[serde(default)]
+    width: i32,
+    #[serde(default)]
+    height: i32,
+    #[serde(default)]
+    scale: f64,
+    #[serde(default)]
+    transform: i32,
     focused: bool,
     active_workspace: WorkspaceRef,
     special_workspace: WorkspaceRef,
@@ -401,6 +422,14 @@ mod tests {
         assert_eq!(parse_ppm(&ppm), Some((1, 1, &[b'\n', 0, 0][..])));
         assert_eq!(parse_ppm(b"P6\n2 2\n255\n\x01\x02"), None);
         assert_eq!(parse_ppm(b"P5\n1 1\n255\n\x01"), None);
+    }
+
+    #[test]
+    fn logical_sizes() {
+        assert_eq!(logical(3840, 2160, 0, 1.5), (2560., 1440.));
+        // Turned a quarter: the sides swap.
+        assert_eq!(logical(3840, 2160, 1, 1.5), (1440., 2560.));
+        assert_eq!(logical(1920, 1080, 0, 0.0), (1920., 1080.));
     }
 
     #[test]

@@ -61,7 +61,7 @@ impl Message {
 /// Each command received.
 pub fn watch() -> futures::channel::mpsc::Receiver<Message> {
     crate::runtime::stream(8, async |out| {
-        super::supervise("ipc", Duration::from_secs(5), out, serve).await
+        crate::runtime::supervise("ipc", Duration::from_secs(5), out, serve).await
     })
 }
 
@@ -76,20 +76,36 @@ async fn serve(mut out: Sender<Message>) -> Result {
         let (stream, _) = listener.accept().await?;
         let (read, mut write) = stream.into_split();
         let mut line = String::new();
-        BufReader::new(read).read_line(&mut line).await?;
-        match Message::parse(&line) {
+        // A client that connects and hangs up (`running`) sends nothing, and one may be gone
+        // before its answer: neither is the server's failure, so neither stops it.
+        if BufReader::new(read).read_line(&mut line).await.is_err() || line.trim().is_empty() {
+            continue;
+        }
+        let answer = match Message::parse(&line) {
+            // A question about the shell's state, answered as JSON (`crate::query`).
+            Some(message) if message.command == "query" => format!("{}\n", crate::query::answer(&message.args)),
             Some(message) => {
                 out.send(message).await?;
-                write.write_all(b"ok\n").await?;
+                "ok\n".to_string()
             }
-            None => write.write_all(b"error: can't read the command\n").await?,
-        }
+            None => "error: can't read the command\n".to_string(),
+        };
+        let _ = write.write_all(answer.as_bytes()).await;
     }
 }
 
 /// Whether a shell is already listening, so a second one doesn't start (and double every bar).
 pub fn running() -> bool {
     std::os::unix::net::UnixStream::connect(socket()).is_ok()
+}
+
+/// Sends a command and returns the shell's reply (for `shell mcp`).
+pub fn request(command: &str, args: &[String]) -> std::io::Result<String> {
+    let mut stream = std::os::unix::net::UnixStream::connect(socket())?;
+    stream.write_all(format!("{}\n", Message::line(command, args)).as_bytes())?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply)?;
+    Ok(reply)
 }
 
 /// The client side, for `shell msg <command> [args...]`. Prints the shell's reply.

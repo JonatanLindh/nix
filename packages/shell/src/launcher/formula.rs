@@ -7,13 +7,10 @@
 //!   | { sub: [a, b] } | { delim: ["(", a, ")"] } | { mat: [[a, ...], ...], l: "[", r: "]" }
 //!
 //! Laid out here into marks (text, rules, strokes) with the same geometry as the QML, then
-//! painted on a canvas. Each piece tells its parent how far down from its top the axis is, so
+//! drawn as a rune shape with the text over it. Each piece tells its parent how far down from its top the axis is, so
 //! a row can line them up.
 
-use gpui::{
-    AnyElement, App, Bounds, Font, Pixels, Rgba, TextAlign, TextRun, Window, canvas, div, point,
-    prelude::*, px,
-};
+use rune::{Color, El, Family, Shape, TextStyle, el};
 use serde_json::Value;
 
 const FAMILY: &str = "NewComputerModern Math";
@@ -469,162 +466,82 @@ pub fn layout(node: &Node, size: f32, level: u32, m: &dyn Metrics) -> Laid {
     }
 }
 
-/// gpui's measurements of the math font.
-struct FontMetrics<'a> {
-    window: &'a Window,
-    font: Font,
+/// rune's measurements of the math font. The x-height isn't measured: it's New Computer Modern
+/// Math's own (431 units of 1000).
+struct FontMetrics;
+
+const X_HEIGHT: f32 = 0.431;
+
+fn style(size: f32) -> TextStyle {
+    TextStyle::new(size, 400.0).family(Family::Named(FAMILY))
 }
 
-impl FontMetrics<'_> {
-    fn font_id(&self) -> gpui::FontId {
-        self.window.text_system().resolve_font(&self.font)
+impl FontMetrics {
+    /// Above and below the baseline, as rune lays a line of the font out, so a mark's text
+    /// element put at `y` has its baseline at `y + ascent`.
+    fn line(&self, size: f32) -> (f32, f32) {
+        rune::text::measure_line_metrics("x", style(size), None)
+            .first()
+            .map(|l| (l.baseline - l.block_min, l.block_max - l.baseline))
+            .unwrap_or((size * 0.8, size * 0.2))
     }
 }
 
-impl Metrics for FontMetrics<'_> {
+impl Metrics for FontMetrics {
     fn width(&self, text: &str, size: f32) -> f32 {
-        if text.is_empty() {
-            return 0.;
-        }
-        let run = TextRun {
-            len: text.len(),
-            font: self.font.clone(),
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let layout = self
-            .window
-            .text_system()
-            .layout_line(text, px(size), &[run], None);
-        f32::from(layout.width)
+        if text.is_empty() { 0.0 } else { rune::text::advance(text, style(size)) }
     }
 
     fn ascent(&self, size: f32) -> f32 {
-        f32::from(self.window.text_system().ascent(self.font_id(), px(size))).abs()
+        self.line(size).0
     }
 
     fn descent(&self, size: f32) -> f32 {
-        f32::from(self.window.text_system().descent(self.font_id(), px(size))).abs()
+        self.line(size).1
     }
 
     fn x_height(&self, size: f32) -> f32 {
-        f32::from(self.window.text_system().x_height(self.font_id(), px(size))).abs()
+        size * X_HEIGHT
     }
 }
 
-/// `node` typeset at `size` in `color`, shrunk to fit `max_width`.
-pub fn view(node: &Node, size: f32, color: Rgba, max_width: f32, window: &Window) -> AnyElement {
-    let metrics = FontMetrics {
-        window,
-        font: gpui::font(FAMILY),
-    };
-    let mut laid = layout(node, size, 0, &metrics);
+/// `node` typeset at `size` in `color`, shrunk to fit `max_width`: the rules, strokes and
+/// parentheses as one shape, the text as elements placed over it.
+pub fn view(node: &Node, size: f32, color: Color, max_width: f32) -> El {
+    let mut laid = layout(node, size, 0, &FontMetrics);
     if laid.width > max_width && laid.width > 0. {
-        laid = layout(node, size * max_width / laid.width, 0, &metrics);
+        laid = layout(node, size * max_width / laid.width, 0, &FontMetrics);
     }
-    let (width, height) = (laid.width, laid.height);
-    let marks = laid.marks;
-    let font = metrics.font.clone();
-    div()
-        .relative()
-        .flex_none()
-        .w(px(width.ceil()))
-        .h(px(height.ceil()))
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| paint(&marks, &font, color, bounds, window, cx),
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
-        .into_any_element()
-}
-
-fn paint(
-    marks: &[Mark],
-    font: &Font,
-    color: Rgba,
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let at = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-    for mark in marks {
+    let mut shape = Shape::new();
+    let mut texts = Vec::new();
+    for mark in laid.marks {
         match mark {
             Mark::Text { x, y, size, text } => {
-                if text.is_empty() {
-                    continue;
+                if !text.is_empty() {
+                    texts.push(rune::text(text).font(style(size)).color(color).absolute(x, y));
                 }
-                let run = TextRun {
-                    len: text.len(),
-                    font: font.clone(),
-                    color: color.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let line =
-                    window
-                        .text_system()
-                        .shape_line(text.clone().into(), px(*size), &[run], None);
-                let id = window.text_system().resolve_font(font);
-                let ascent = f32::from(window.text_system().ascent(id, px(*size))).abs();
-                let descent = f32::from(window.text_system().descent(id, px(*size))).abs();
-                let _ = line.paint(
-                    at(*x, *y),
-                    px(ascent + descent),
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
             }
-            Mark::Rule { x, y, w, h } => {
-                window.paint_quad(gpui::fill(
-                    Bounds::new(at(*x, *y), gpui::size(px(*w), px(*h))),
-                    color,
-                ));
-            }
+            Mark::Rule { x, y, w, h } => shape = shape.rect([x, y, w, h], color),
             Mark::Stroke { points, width } => {
-                let mut path = gpui::PathBuilder::stroke(px(*width));
-                for (i, (x, y)) in points.iter().enumerate() {
-                    if i == 0 {
-                        path.move_to(at(*x, *y));
-                    } else {
-                        path.line_to(at(*x, *y));
-                    }
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
+                let points: Vec<[f32; 2]> = points.iter().map(|&(x, y)| [x, y]).collect();
+                shape = shape.stroke(points, width, color);
             }
-            Mark::Paren {
-                x,
-                y,
-                w,
-                h,
-                thick,
-                closing,
-            } => {
+            Mark::Paren { x, y, w, h, thick, closing } => {
                 // The outer curve, then back up an inner one bowed a little less.
-                let mx = |px_: f32| x + if *closing { w - px_ } else { px_ };
-                let p = |px_: f32, py: f32| at(mx(px_), y + py);
-                let mut path = gpui::PathBuilder::fill();
-                path.move_to(p(w * 0.85, 0.));
-                path.curve_to(p(w * 0.85, *h), p(-w * 0.15, h / 2.));
-                path.curve_to(p(w * 0.85, 0.), p(-w * 0.15 + 2. * thick, h / 2.));
-                path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
+                let p = |px: f32, py: f32| format!("{} {}", x + if closing { w - px } else { px }, y + py);
+                let d = format!(
+                    "M {} Q {} {} Q {} {} Z",
+                    p(w * 0.85, 0.),
+                    p(-w * 0.15, h / 2.),
+                    p(w * 0.85, h),
+                    p(-w * 0.15 + 2. * thick, h / 2.),
+                    p(w * 0.85, 0.),
+                );
+                shape = shape.fill_svg(&d, color);
             }
         }
     }
+    el().size(laid.width.ceil(), laid.height.ceil()).shape(shape).children(texts)
 }
 
 #[cfg(test)]

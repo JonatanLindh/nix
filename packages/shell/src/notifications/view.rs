@@ -1,528 +1,389 @@
-//! The notification card (NotifCard.qml) and where it's shown: the popups, the history panel,
-//! and the bar's bell.
+//! Where notifications are shown: the popups (top right of the focused monitor), the history
+//! panel (from the bar's bell or `shell msg notifications`), and the bell itself.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
-use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, Pixels, Rgba,
-    ScrollHandle, SharedString, Stateful, Window, canvas, div, img, prelude::*, px,
+use rune::{
+    Color, Cursor, DisplayTarget, El, ExclusiveZone, Key, KeyEvent, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge,
+    SurfaceFit, Transition, Tx, WaylandLayer, col, el, row, text,
 };
 
-use super::{Entry, Notifications, SPACING};
-use crate::bar::Bar;
-use crate::panel::PanelKind;
+use super::{Entry, Snapshot};
+use crate::icons::icon;
+use crate::panel::{self, Host, Kind, Panel, Side};
 use crate::services::icons::Image;
 use crate::services::notifications::Urgency;
-use crate::ui::{Width, bar_button, glass, hstack, icon, key_hint, label, small, vstack};
-use crate::{theme, wayland};
+use crate::theme::{self, P};
+use crate::ui;
 
-pub const CARD_RADIUS: f32 = 18.;
+const CARD_RADIUS: f32 = 18.0;
+/// Fixed: resizing a layer surface makes Hyprland animate it. Only the cards take input and are
+/// blurred behind.
+const POPUPS_HEIGHT: f32 = 720.0;
+const SPACING: f32 = 10.0;
 
-/// The popups window: the newest few, top right. Hovering pauses their expiry.
+// The popups.
+
 pub struct Popups {
-    model: Entity<Notifications>,
-    /// The card bounds last given to the compositor (input and blur).
-    regions: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    _observer: gpui::Subscription,
+    pub snap: Arc<Snapshot>,
+    /// The card under the pointer, whose × shows.
+    hovered: Option<u32>,
+    /// On its way out (`leave`): the cards are drawn without their blur, then go (`gone`).
+    leaving: bool,
+    gone: bool,
 }
 
 impl Popups {
-    pub fn new(model: Entity<Notifications>, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let observer = cx.observe(&model, |_, _, cx| cx.notify());
-        Self {
-            model,
-            regions: Rc::default(),
-            _observer: observer,
-        }
+    pub fn new() -> Self {
+        Self { snap: Arc::default(), hovered: None, leaving: false, gone: false }
     }
 }
 
-impl Render for Popups {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.clone();
-        let n = model.read(cx);
-        // Each card's bounds, as laid out this frame.
-        let cards: Rc<RefCell<Vec<Bounds<Pixels>>>> = Rc::default();
-        let mut column = vstack(SPACING).w_full();
-        for entry in n.shown() {
-            let id = entry.notification.id;
-            let critical = entry.notification.urgency == Urgency::Critical;
-            let mut body = vstack(10.).child(card(entry, "now".into(), 6));
-            if !entry.notification.actions.is_empty() {
-                // Two a row; one alone gets the whole row, as its text is often a sentence.
-                body = body.child(crate::ui::columns(
-                    entry.notification.actions.len().min(2),
-                    8.,
-                    entry.notification.actions.iter().map(|(key, text)| {
-                        let (model, key) = (model.clone(), key.clone());
-                        action_pill(format!("{id}-{key}"), text.clone())
-                            .on_click(move |_, cx| {
-                                model.update(cx, |n, cx| n.invoke(id, key.clone(), cx))
-                            })
-                            .into_any_element()
-                    }),
-                ));
-            }
-            let record = {
-                let cards = cards.clone();
-                canvas(move |b, _, _| cards.borrow_mut().push(b), |_, _, _, _| {})
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-            };
-            let (activate, hide) = (model.clone(), model.clone());
-            column = column.child(
-                glass(CARD_RADIUS)
-                    .id(("popup", id as usize))
-                    .group("card")
-                    .relative()
-                    .w_full()
-                    .p(px(12.))
-                    .when(critical, |c| c.border_color(theme::alpha(theme::WARN, 0.6)))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| activate.update(cx, |n, cx| n.activate(id, cx)))
-                    .child(body)
-                    .child(close_button(("hide", id as usize), false, move |_, cx| {
-                        hide.update(cx, |n, cx| n.hide(id, cx))
-                    }))
-                    .child(record),
-            );
-        }
-
-        // After the cards have been laid out: input over them only, blur behind each one.
-        let regions = self.regions.clone();
-        let apply = canvas(
-            move |_, window, _| {
-                let cards = std::mem::take(&mut *cards.borrow_mut());
-                if *regions.borrow() != cards {
-                    window.set_input_region(Some(&cards));
-                    let blur: Vec<_> = cards.iter().map(|b| (*b, CARD_RADIUS)).collect();
-                    wayland::set_blur(window, &blur);
-                    *regions.borrow_mut() = cards;
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .size_0();
-
-        let pause = model.clone();
-        crate::ui::root()
-            .child(
-                div()
-                    .id("popups")
-                    .w_full()
-                    .on_hover(move |hovered, _, cx| pause.update(cx, |n, _| n.set_paused(*hovered)))
-                    .child(column),
-            )
-            .child(apply)
-    }
+/// Top right under the bars, over windows; never takes the keyboard.
+pub fn popups_spec(display: DisplayTarget) -> OverlaySpec<Popups> {
+    OverlaySpec::new("shell:notifications", (theme::PANEL_WIDTH, POPUPS_HEIGHT), popups_view)
+        .options(OverlayOptions { display, input: OverlayInput::Regions, ..Default::default() })
+        .edge(ScreenEdge::Top)
+        .align(rune::Align::End)
+        .margin(4.0)
+        .inset(8.0)
+        .wayland_layer(WaylandLayer::Overlay)
+        // Clear of the bars' zone.
+        .exclusive_zone(ExclusiveZone::Auto)
 }
 
-/// The history panel. It takes the keyboard: up and down pick a notification (so does the
-/// pointer), enter opens it, delete removes it and escape closes the panel.
-pub struct Center {
-    model: Entity<Notifications>,
-    focus: FocusHandle,
-    /// Of the notifications shown (`entries`).
-    selected: usize,
-    scroll: ScrollHandle,
-    _observer: gpui::Subscription,
+/// Which monitor shows the popups: the focused one, unless a panel is open there.
+struct Place {
+    focused: Option<String>,
+    covered: BTreeSet<String>,
+    any: bool,
+    /// The monitor whose popups are showing.
+    showing: Option<Option<String>>,
 }
 
-impl Center {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let model = crate::shell::Shell::global(cx)
-            .read(cx)
-            .notifications
-            .clone();
-        let observer = cx.observe(&model, |_, _, cx| cx.notify());
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        Self {
-            model,
-            focus,
-            selected: 0,
-            scroll: ScrollHandle::new(),
-            _observer: observer,
-        }
-    }
+static PLACE: Mutex<Place> = Mutex::new(Place { focused: None, covered: BTreeSet::new(), any: false, showing: None });
 
-    /// The selected notification's id.
-    fn current(&self, cx: &App) -> Option<u32> {
-        let n = self.model.read(cx);
-        let entries = entries(n);
-        entries
-            .get(self.selected.min(entries.len().saturating_sub(1)))
-            .map(|e| e.notification.id)
-    }
-
-    fn select(&mut self, i: usize, cx: &mut Context<Self>) {
-        if self.selected != i {
-            self.selected = i;
-            cx.notify();
-        }
-    }
-
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = entries(self.model.read(cx)).len();
-        let last = count.saturating_sub(1);
-        let selected = self.selected.min(last);
-        match event.keystroke.key.as_str() {
-            "up" | "down" => {
-                self.selected = if event.keystroke.key == "up" {
-                    selected.saturating_sub(1)
-                } else {
-                    (selected + 1).min(last)
-                };
-                self.scroll.scroll_to_item(self.selected);
-                cx.notify();
-            }
-            "enter" => {
-                if let Some(id) = self.current(cx) {
-                    self.open(id, window, cx);
-                }
-            }
-            "delete" => {
-                if let Some(id) = self.current(cx) {
-                    self.model.update(cx, |n, cx| n.remove(id, cx));
-                }
-            }
-            "escape" => window.remove_window(),
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
-    /// The notification's default action, if it still has one: the panel closes first, so the
-    /// keyboard is back on the desktop by the time the app asks for it.
-    fn open(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.model.read(cx);
-        if n.entry(id).is_some_and(openable) {
-            window.remove_window();
-            self.model
-                .update(cx, |n, cx| n.invoke(id, "default".into(), cx));
-        }
-    }
+/// Focus moved to `monitor`.
+pub fn focused(monitor: Option<String>) {
+    PLACE.lock().unwrap().focused = monitor;
+    sync();
 }
 
-/// What the history shows: transient notifications only pop up.
-fn entries(n: &Notifications) -> Vec<&Entry> {
-    n.history
-        .iter()
-        .filter(|e| !e.notification.transient)
-        .collect()
+/// A panel opened (or closed) on `monitor`, which covers the popups there.
+pub fn covered(monitor: Option<String>, covered: bool) {
+    let Some(monitor) = monitor else { return };
+    {
+        let mut place = PLACE.lock().unwrap();
+        if covered { place.covered.insert(monitor) } else { place.covered.remove(&monitor) };
+    }
+    sync();
 }
 
-/// Clicking it, or enter, runs its default action.
-fn openable(entry: &Entry) -> bool {
-    entry.live && entry.notification.has_default
+/// New notifications for the popups.
+pub fn show(snap: Arc<Snapshot>) {
+    PLACE.lock().unwrap().any = !snap.popups.is_empty();
+    crate::screens::set_animated("notifications", |s| &s.popups, move |p: &mut Popups| p.snap = snap.clone());
+    sync();
 }
 
-impl Render for Center {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.clone();
-        let n = model.read(cx);
-        let (dnd_model, clear_model) = (model.clone(), model.clone());
-        let dnd = bar_button(
-            "dnd",
-            hstack(6.)
-                .child(icon(
-                    if n.dnd { "moon" } else { "moon-outline" },
-                    14.,
-                    if n.dnd {
-                        theme::SCREEN
-                    } else {
-                        theme::TEXT_DIM
-                    },
-                ))
-                .child(small("DND", theme::TEXT_DIM)),
-        )
-        .rest(if n.dnd {
-            theme::alpha(theme::SCREEN, 0.18)
+fn sync() {
+    let overlays = crate::screens::with(|screens| screens.iter().map(|s| (s.name(), s.popups.clone())).collect::<Vec<_>>());
+    let mut place = PLACE.lock().unwrap();
+    let want = place.focused.clone().filter(|m| place.any && !place.covered.contains(m));
+    // Hyprland not heard from yet: the first monitor.
+    let want = match (&want, place.focused.is_none() && place.any) {
+        (None, true) => overlays.first().map(|(m, _)| m.clone()),
+        (Some(m), _) => Some(Some(m.clone())),
+        _ => None,
+    };
+    if place.showing == want {
+        return;
+    }
+    place.showing = want.clone();
+    drop(place);
+    for (monitor, overlay) in &overlays {
+        if want.as_ref() == Some(monitor) {
+            overlay.update(|p, _| {
+                p.leaving = false;
+                p.gone = false;
+            });
+            overlay.show();
         } else {
-            theme::FILL
-        })
-        .radius(13.)
-        .on_click(move |_, cx| dnd_model.update(cx, |n, cx| n.toggle_dnd(cx)));
-        let clear = bar_button("clear", small("Clear", theme::TEXT_DIM))
-            .rest(theme::FILL)
-            .radius(13.)
-            .on_click(move |_, cx| clear_model.update(cx, |n, cx| n.clear(cx)));
-
-        let entries = entries(n);
-        // Removing the last one moves the selection up.
-        self.selected = self.selected.min(entries.len().saturating_sub(1));
-        let list: AnyElement = if entries.is_empty() {
-            div()
-                .flex()
-                .justify_center()
-                .py(px(28.))
-                .child(small(
-                    if n.dnd {
-                        "No notifications · Do not disturb is on"
-                    } else {
-                        "No notifications"
-                    },
-                    theme::TEXT_DIM,
-                ))
-                .into_any_element()
-        } else {
-            vstack(8.)
-                .id("history")
-                .max_h(px(560.))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-                .children(entries.into_iter().enumerate().map(|(i, e)| {
-                    history_row(e, i == self.selected, &model)
-                        .on_hover(cx.listener(move |center, hovered, _, cx| {
-                            if *hovered {
-                                center.select(i, cx);
-                            }
-                        }))
-                        .on_click(cx.listener({
-                            let id = e.notification.id;
-                            move |center, _, window, cx| center.open(id, window, cx)
-                        }))
-                }))
-                .into_any_element()
-        };
-
-        div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|center, event, window, cx| center.key(event, window, cx)))
-            .child(
-                crate::panel::frame("Notifications")
-                    .action(dnd)
-                    .action(clear)
-                    .footer(div().flex_1())
-                    .footer(
-                        hstack(16.)
-                            .child(key_hint(&["↵"], "Open"))
-                            .child(key_hint(&["del"], "Remove"))
-                            .child(key_hint(&["esc"], "Close")),
-                    )
-                    .footer(div().flex_1())
-                    .body(list),
-            )
+            overlay.update(|p, _| p.leaving = true);
+            crate::leave::leave(overlay.clone(), |p| p.leaving, |p| p.gone = true, |p| p.gone = false);
+            super::pause(false);
+        }
     }
 }
 
-/// A notification in the history; the selected one (hovered or picked with the arrows) is a
-/// step lighter.
-fn history_row(entry: &Entry, selected: bool, model: &Entity<Notifications>) -> Stateful<Div> {
-    let id = entry.notification.id;
-    let critical = entry.notification.urgency == Urgency::Critical;
-    let remove = model.clone();
-    div()
-        .id(("entry", id as usize))
-        .group("card")
-        .relative()
+fn popups_view(s: &Popups, _: &mut rune::Cx<Popups>) -> El {
+    let shown = if s.gone { &[][..] } else { &s.snap.popups[..] };
+    let blur = !s.leaving;
+    let cards = shown.iter().map(|entry| {
+        let id = entry.notification.id;
+        let critical = entry.notification.urgency == Urgency::Critical;
+        let mut body = col().w_full().gap(10.0).child(card(entry, "now".into(), 6));
+        if !entry.notification.actions.is_empty() {
+            body = body.child(actions::<Popups>(entry));
+        }
+        let mut glass = col()
+            .key(format!("popup-{id}"))
+            .hit()
+            .w_full()
+            .padding(12.0)
+            .radius(CARD_RADIUS)
+            .fill(P.glass)
+            .border(1.0, if critical { P.warn.alpha(0.6) } else { P.glass_border })
+            .shadow(8.0, 20.0, P.shadow)
+            .cursor(Cursor::Pointer)
+            .transition(Transition::offset(24.0, 0.0).combined(Transition::opacity()))
+            .on_hover_change(move |s: &mut Popups, inside, _| {
+                if inside {
+                    s.hovered = Some(id);
+                } else if s.hovered == Some(id) {
+                    s.hovered = None;
+                }
+            })
+            .on_press(move |_: &mut Popups| super::activate(id))
+            .child(body);
+        if s.hovered == Some(id) {
+            glass = glass.child(close_button(format!("hide-{id}"), move |_: &mut Popups| super::hide(id)));
+        }
+        if blur { glass.system_material(rune::SystemMaterial::Glass) } else { glass }
+    });
+    col()
         .w_full()
-        .p(px(12.))
-        .rounded(px(16.))
-        .bg(if selected {
-            theme::FILL_HOVER
-        } else {
-            theme::FILL
-        })
-        .when(critical, |d| {
-            d.border_1().border_color(theme::alpha(theme::WARN, 0.5))
-        })
-        .when(openable(entry), |d| d.cursor_pointer())
-        .child(card(entry, when(entry.time), 3))
-        .child(close_button(
-            ("remove", id as usize),
-            selected,
-            move |_, cx| remove.update(cx, |n, cx| n.remove(id, cx)),
-        ))
-}
-
-/// The × in a card's corner, shown while the card is hovered (or always, when `shown`).
-fn close_button(
-    id: impl Into<gpui::ElementId>,
-    shown: bool,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .absolute()
-        .top(px(8.))
-        .right(px(8.))
-        .when(!shown, |d| {
-            d.invisible().group_hover("card", |s| s.visible())
-        })
         .child(
-            bar_button(id, icon("close", 12., theme::TEXT))
-                .height(22.)
-                .radius(11.)
-                .padding(5.)
-                .rest(theme::FILL_HOVER)
-                .on_click(on_click),
+            col()
+                .key("popups")
+                .w_full()
+                .gap(SPACING)
+                // The countdown stops while the pointer is over them.
+                .on_hover_change(|_: &mut Popups, inside, _| super::pause(inside))
+                .children(cards),
         )
 }
 
-/// "14:02", or with the day when it's older than today.
-fn when(time: DateTime<Local>) -> SharedString {
-    if time.date_naive() == Local::now().date_naive() {
-        time.format("%H:%M").to_string().into()
-    } else {
-        time.format("%a %H:%M").to_string().into()
+/// Two a row; one alone gets the whole row, as its text is often a sentence.
+fn actions<S: 'static>(entry: &Entry) -> El {
+    let id = entry.notification.id;
+    let pills: Vec<El> = entry
+        .notification
+        .actions
+        .iter()
+        .map(|(key, label)| {
+            let key = key.clone();
+            ui::button(format!("{id}-{key}"), P.fill)
+                .h(30.0)
+                .radius(15.0)
+                .grow(1.0)
+                .center()
+                .child(text(label.clone()).font(theme::SMALL).color(P.text).truncate())
+                .on_press(move |_: &mut S| super::invoke(id, key.clone()))
+        })
+        .collect();
+    let mut rows = col().w_full().gap(8.0);
+    let mut pills = pills.into_iter().peekable();
+    while pills.peek().is_some() {
+        rows = rows.child(row().w_full().gap(8.0).children(pills.by_ref().take(2)));
     }
+    rows
+}
+
+/// The × in a card's corner.
+fn close_button<S: 'static>(key: String, press: impl Fn(&mut S) + 'static) -> El {
+    ui::button(key, P.fill_hover)
+        .pin(None, Some(8.0), Some(8.0), None)
+        .size(22.0, 22.0)
+        .px(0.0)
+        .radius(11.0)
+        .center()
+        .child(icon("close", 12.0).color(P.text))
+        .on_press(press)
 }
 
 /// What a notification says: its icon (or a coloured letter), app name and time, the summary,
 /// the body (up to `body_lines` lines), and its picture under them unless it's an avatar.
-fn card(entry: &Entry, time: SharedString, body_lines: usize) -> Div {
+fn card(entry: &Entry, time: String, body_lines: usize) -> El {
     let n = &entry.notification;
     let avatar = n.picture.as_ref().filter(|p| p.avatar).map(|p| &p.image);
     let thumb = n.picture.as_ref().filter(|p| !p.avatar).map(|p| &p.image);
-    let tile: AnyElement = match avatar.or(n.icon.as_ref()) {
-        Some(image) => picture(image)
-            .size(px(32.))
-            .rounded(px(9.))
-            .into_any_element(),
-        None => div()
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(9.))
-            .bg(tint(&n.app))
-            .text_color(theme::WHITE)
-            .font_weight(theme::SEMIBOLD)
-            .text_size(px(14.))
-            .child(
-                n.app
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string(),
-            )
-            .into_any_element(),
+    let tile = match avatar.or(n.icon.as_ref()) {
+        Some(image) => picture(image).size(32.0, 32.0).clip_rounded(9.0),
+        None => row()
+            .size(32.0, 32.0)
+            .center()
+            .radius(9.0)
+            .fill(tint(&n.app))
+            .child(text(n.app.chars().next().unwrap_or('?').to_uppercase().to_string()).font(theme::TITLE).color(P.white)),
     };
-
-    let dim = theme::alpha(theme::TEXT, 0.66);
-    let app_color = if n.urgency == Urgency::Critical {
-        theme::WARN_TEXT
-    } else {
-        dim
-    };
-    let mut text = vstack(3.).flex_1().min_w_0().child(
-        hstack(0.)
-            .pr(px(26.))
-            .child(small(n.app.clone(), app_color).flex_1().truncate())
-            .child(
-                div()
-                    .font_family(theme::MONO)
-                    .text_size(px(11.))
-                    .text_color(dim)
-                    .child(time),
-            ),
+    let dim = P.text.alpha(0.66);
+    let app_color = if n.urgency == Urgency::Critical { P.warn_text } else { dim };
+    let mut words = col().grow(1.0).shrink().gap(3.0).child(
+        row()
+            .w_full()
+            .pr(26.0)
+            .center_y()
+            .child(row().grow(1.0).shrink().child(text(n.app.clone()).font(theme::SMALL).color(app_color).truncate()))
+            .child(text(time).font(theme::MONO_TINY).color(dim)),
     );
     if !n.summary.is_empty() {
         let summary = n.summary.split_whitespace().collect::<Vec<_>>().join(" ");
-        text = text.child(label(summary, theme::TEXT).font_weight(theme::SEMIBOLD));
+        words = words.child(text(summary).font(theme::STRONG).color(P.text).max_lines(2));
     }
     if !n.body.is_empty() {
-        text = text
-            .child(small(n.body.clone(), theme::alpha(theme::TEXT, 0.82)).line_clamp(body_lines));
+        words = words.child(text(n.body.clone()).font(theme::SMALL).color(P.text.alpha(0.82)).max_lines(body_lines));
     }
     if let Some(image) = thumb {
-        // The box sets the size: the image is laid out over it, not in the flow, since gpui
-        // gives an image its own aspect ratio and the box would otherwise take that.
-        text = text.child(
-            div()
-                .relative()
-                .mt(px(6.))
-                .w_full()
-                .h(px(96.))
-                .flex_none()
-                .overflow_hidden()
-                .rounded(px(9.))
-                .child(
-                    picture(image)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .rounded(px(9.)),
-                ),
-        );
+        words = words.child(el().mt(6.0).w_full().h(96.0).clip_rounded(9.0).child(picture(image).w_full().h_full()));
     }
-    hstack(12.)
-        .items_start()
-        .w_full()
-        .child(div().flex_none().child(tile))
-        .child(text)
+    row().w_full().gap(12.0).child(tile).child(words)
 }
 
-fn picture(image: &Image) -> gpui::Img {
-    match image {
-        Image::Svg(path) => img(path.clone()),
-        Image::Raster(image) => img(image.clone()).object_fit(gpui::ObjectFit::Cover),
-    }
+fn picture(image: &Image) -> El {
+    el().pixels_fit(image.pixels(), SurfaceFit::Fill)
 }
 
 /// A stable colour per app, for the letter tile.
-fn tint(app: &str) -> Rgba {
-    const COLORS: [u32; 8] = [
-        0x8a3f78, 0x2f8f7f, 0x5865c9, 0x2b4a6e, 0x9a5b2e, 0x3f7a4a, 0x7a4fa8, 0xa8434f,
-    ];
-    let h = app
-        .chars()
-        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
-    gpui::rgb(COLORS[h as usize % COLORS.len()])
+fn tint(app: &str) -> Color {
+    const COLORS: [u32; 8] = [0x8a3f78, 0x2f8f7f, 0x5865c9, 0x2b4a6e, 0x9a5b2e, 0x3f7a4a, 0x7a4fa8, 0xa8434f];
+    let h = app.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+    theme::srgb(COLORS[h as usize % COLORS.len()], 1.0)
 }
 
-fn action_pill(id: String, text: String) -> crate::ui::BarButton {
-    bar_button(SharedString::from(id), small(text, theme::TEXT))
-        .height(30.)
-        .width(Width::Full)
-        .radius(15.)
-        .centered()
-        .rest(theme::FILL)
+/// "14:02", or with the day when it's older than today.
+fn when(time: DateTime<Local>) -> String {
+    if time.date_naive() == Local::now().date_naive() { time.format("%H:%M").to_string() } else { time.format("%a %H:%M").to_string() }
 }
 
-/// The bar's bell: a moon while do-not-disturb is on, with a dot while it has held
-/// notifications back that haven't been seen. Click opens the history, right click toggles
-/// do-not-disturb.
-pub fn indicator(
-    model: &Entity<Notifications>,
-    open: bool,
-    bar: Entity<Bar>,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let n = model.read(cx);
-    let dnd = model.clone();
-    let button = bar_button(
-        "bell",
-        icon(
-            if n.dnd { "moon" } else { "bell" },
-            17.,
-            if n.dnd { theme::SCREEN } else { theme::TEXT },
-        ),
-    )
-    .active(open)
-    .on_press(move |_, window, cx| {
-        bar.update(cx, |bar, cx| {
-            bar.toggle_panel(PanelKind::Notifications, window, cx)
-        });
+// The history panel.
+
+pub struct Center {
+    pub host: Host<Center>,
+    pub snap: Arc<Snapshot>,
+    /// Of the notifications listed.
+    selected: usize,
+}
+
+impl Center {
+    pub fn new() -> Self {
+        Self { host: Host::new(Kind::Notifications, Side::Right), snap: Arc::default(), selected: 0 }
+    }
+
+    fn current(&self) -> Option<&Entry> {
+        let listed: Vec<_> = self.snap.listed().collect();
+        listed.get(self.selected.min(listed.len().saturating_sub(1))).copied()
+    }
+
+    /// Its default action, if it still has one: the panel closes first, so the keyboard is back
+    /// on the desktop by the time the app asks for it.
+    fn open(&mut self, id: u32) {
+        if self.snap.listed().any(|e| e.notification.id == id && super::openable(e)) {
+            panel::close(self);
+            super::invoke(id, "default".into());
+        }
+    }
+}
+
+impl Panel for Center {
+    fn host(&self) -> &Host<Self> {
+        &self.host
+    }
+
+    fn host_mut(&mut self) -> &mut Host<Self> {
+        &mut self.host
+    }
+
+    fn opening(&mut self) {
+        self.selected = 0;
+        super::seen();
+    }
+
+    fn key(&mut self, key: &KeyEvent, _: &mut Tx) -> bool {
+        let last = self.snap.listed().count().saturating_sub(1);
+        let selected = self.selected.min(last);
+        match key.key {
+            Key::Up => self.selected = selected.saturating_sub(1),
+            Key::Down => self.selected = (selected + 1).min(last),
+            Key::Enter => {
+                if let Some(id) = self.current().map(|e| e.notification.id) {
+                    self.open(id);
+                }
+            }
+            Key::Delete => {
+                if let Some(id) = self.current().map(|e| e.notification.id) {
+                    super::remove(id);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub fn center_view(s: &Center, _: &mut rune::Cx<Center>) -> El {
+    panel::surface(&s.host, |blur| {
+        let dnd = s.snap.dnd;
+        let dnd_button = ui::button("dnd", if dnd { P.screen.alpha(0.18) } else { P.fill })
+            .h(26.0)
+            .radius(13.0)
+            .px(10.0)
+            .gap(6.0)
+            .child(icon(if dnd { "moon" } else { "moon-outline" }, 14.0).color(if dnd { P.screen } else { P.text_dim }))
+            .child(ui::small("DND", P.text_dim))
+            .on_press(|_: &mut Center| super::toggle_dnd());
+        let clear = ui::button("clear", P.fill).h(26.0).radius(13.0).px(10.0).child(ui::small("Clear", P.text_dim)).on_press(|_: &mut Center| super::clear());
+        let header = ui::header("Notifications").child(dnd_button).child(clear);
+
+        let listed: Vec<_> = s.snap.listed().collect();
+        let selected = s.selected.min(listed.len().saturating_sub(1));
+        let list = if listed.is_empty() {
+            ui::empty(if dnd { "No notifications · Do not disturb is on" } else { "No notifications" })
+        } else {
+            col().key("history").w_full().max_h(560.0).scroll(rune::ScrollSpec::default()).gap(8.0).children(listed.into_iter().enumerate().map(|(i, e)| history_row(e, i == selected, i)))
+        };
+        let hints = row()
+            .w_full()
+            .justify_center()
+            .gap(16.0)
+            .py(6.0)
+            .child(ui::key_hint(&["↵"], "Open"))
+            .child(ui::key_hint(&["del"], "Remove"))
+            .child(ui::key_hint(&["esc"], "Close"));
+        ui::glass_card(blur).child(header).child(list).child(ui::footer_divider()).child(hints)
     })
-    .on_right(move |_, _, cx| dnd.update(cx, |n, cx| n.toggle_dnd(cx)));
-    // A dot with a ring in the bar's colour.
-    let dot = (n.unread() > 0).then(|| {
-        div()
-            .absolute()
-            .top(px(2.5))
-            .right(px(4.5))
-            .size(px(10.))
-            .rounded(px(5.))
-            .bg(theme::ACCENT)
-            .border(px(1.5))
-            .border_color(gpui::rgba(0x081216cc))
-    });
-    div().relative().child(button).children(dot)
+}
+
+/// A notification in the history; the selected one (hovered or picked with the arrows) is a step
+/// lighter.
+fn history_row(entry: &Entry, selected: bool, i: usize) -> El {
+    let id = entry.notification.id;
+    let critical = entry.notification.urgency == Urgency::Critical;
+    let mut row_el = col()
+        .key(format!("entry-{id}"))
+        .hit()
+        .w_full()
+        .padding(12.0)
+        .radius(16.0)
+        .fill(if selected { P.fill_hover } else { P.fill })
+        .motion(theme::QUICK)
+        .on_hover_change(move |s: &mut Center, inside, _| {
+            if inside {
+                s.selected = i;
+            }
+        })
+        .on_press(move |s: &mut Center| s.open(id))
+        .child(card(entry, when(entry.time), 3));
+    if critical {
+        row_el = row_el.border(1.0, P.warn.alpha(0.5));
+    }
+    if super::openable(entry) {
+        row_el = row_el.cursor(Cursor::Pointer);
+    }
+    if selected {
+        row_el = row_el.child(close_button(format!("remove-{id}"), move |_: &mut Center| super::remove(id)));
+    }
+    row_el
 }

@@ -90,78 +90,75 @@ pub fn percent_for(fraction: f32) -> u32 {
     ((fraction * 100.).round() as u32).clamp(1, 100)
 }
 
-/// Brightness on the UI side: as last read, or as just set here while the backlight catches up.
-pub struct Brightness {
-    pub state: Option<State>,
+/// How long a value set here wins over what's read.
+const HOLD: Duration = Duration::from_millis(600);
+
+/// Brightness as shown: as last read, or as just set here while the backlight catches up.
+struct Shown {
+    state: Option<State>,
     /// When it was last set here: reads from before that mustn't move the slider back.
     held: Option<Instant>,
     /// The latest read while held, applied once the hold is over.
     stashed: Option<Option<State>>,
 }
 
-/// How long a value set here wins over what's read.
-const HOLD: Duration = Duration::from_millis(600);
+static SHOWN: std::sync::Mutex<Shown> = std::sync::Mutex::new(Shown { state: None, held: None, stashed: None });
+static SINK: std::sync::OnceLock<Box<dyn Fn(Option<State>) + Send + Sync>> = std::sync::OnceLock::new();
 
-impl Brightness {
-    pub fn new(cx: &mut gpui::App) -> gpui::Entity<Self> {
-        use futures::StreamExt;
-        use gpui::AppContext;
-        cx.new(|cx: &mut gpui::Context<Self>| {
-            cx.spawn(async move |this, cx| {
-                let mut reports = watch();
-                while let Some(state) = reports.next().await {
-                    let alive = this.update(cx, |b, cx| b.reported(state, cx));
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-            Self {
-                state: None,
-                held: None,
-                stashed: None,
-            }
-        })
+fn publish(state: Option<State>) {
+    if let Some(sink) = SINK.get() {
+        sink(state);
     }
+}
 
-    fn reported(&mut self, state: Option<State>, cx: &mut gpui::Context<Self>) {
-        if self.held.is_some_and(|at| at.elapsed() < HOLD) && state.is_some() {
-            self.stashed = Some(state);
-            return;
-        }
-        self.stashed = None;
-        if self.state != state {
-            self.state = state;
-            cx.notify();
-        }
+/// Calls `sink` with the brightness to show (`None` without a backlight) on every change.
+pub fn watch_shown(sink: impl Fn(Option<State>) + Send + Sync + 'static) {
+    let _ = SINK.set(Box::new(sink));
+    crate::runtime::forward(watch(), reported);
+}
+
+fn reported(state: Option<State>) {
+    let mut shown = SHOWN.lock().unwrap();
+    if shown.held.is_some_and(|at| at.elapsed() < HOLD) && state.is_some() {
+        shown.stashed = Some(state);
+        return;
     }
+    shown.stashed = None;
+    if shown.state != state {
+        shown.state = state.clone();
+        drop(shown);
+        publish(state);
+    }
+}
 
-    /// Shows `fraction` (0–1) right away and sets it.
-    pub fn set(&mut self, fraction: f32, cx: &mut gpui::Context<Self>) {
-        let Some(state) = &mut self.state else { return };
-        let percent = percent_for(fraction);
+/// Shows `fraction` (0–1) right away and sets it.
+pub fn set(fraction: f32) {
+    let percent = percent_for(fraction);
+    let at = Instant::now();
+    let state = {
+        let mut shown = SHOWN.lock().unwrap();
+        let Some(state) = &mut shown.state else { return };
         state.current = (percent as f32 / 100. * state.max as f32).round() as u32;
-        let at = Instant::now();
-        self.held = Some(at);
-        cx.notify();
-        // Whatever was read meanwhile, once the hold is over.
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HOLD).await;
-            let _ = this.update(cx, |b, cx| {
-                if b.held == Some(at)
-                    && let Some(state) = b.stashed.take()
-                {
-                    b.reported(state, cx);
-                }
-            });
-        })
-        .detach();
+        let state = state.clone();
+        shown.held = Some(at);
+        state
+    };
+    publish(Some(state));
+    crate::runtime::detach(async move {
         let arg = format!("{percent}%");
-        crate::runtime::detach(async move {
-            super::spawn("brightnessctl", &["set", &arg]).await;
-        });
-    }
+        if let Err(e) = tokio::process::Command::new("brightnessctl").args(["set", &arg]).status().await {
+            eprintln!("brightnessctl: {e}");
+        }
+        // Whatever was read meanwhile, once the hold is over.
+        tokio::time::sleep(HOLD).await;
+        let stashed = {
+            let mut shown = SHOWN.lock().unwrap();
+            if shown.held == Some(at) { shown.stashed.take() } else { None }
+        };
+        if let Some(state) = stashed {
+            reported(state);
+        }
+    });
 }
 
 #[cfg(test)]

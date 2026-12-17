@@ -13,16 +13,14 @@
     homeManager =
       { lib, pkgs, ... }:
       let
-        # Upstream's package needs four fixes:
+        # Upstream's package needs three fixes:
         # - it installs into lib/qt-6/{platformthemes,styles}, outside QT_PLUGIN_PATH;
         # - it only builds against qtbase, which compiles out the optional KDE support,
         #   so .colors schemes (KColorScheme) and KDE icon loading silently don't work;
         # - the style plugin registers as "hyprqt6engine" but only creates "hypr-style"
         #   (the name the platform theme asks for), so it never loads. Qt then falls
         #   back to whichever style it finds first; in the KDE file-chooser portal
-        #   that's Union, which segfaults outside Plasma;
-        # - once it does load, the style replaces the config the platform theme shares
-        #   with it (libhyprqt6engine-common), leaving the theme reading freed memory.
+        #   that's Union, which segfaults outside Plasma.
         hyprqt6engine =
           (pkgs.callPackage "${inputs.hyprqt6engine}/nix/default.nix" { }).overrideAttrs
             (old: {
@@ -36,9 +34,6 @@
                 ]);
               postPatch = (old.postPatch or "") + ''
                 substituteInPlace style/engine.json --replace-fail '"hyprqt6engine"' '"hypr-style"'
-                substituteInPlace style/ProxyStyle.cpp --replace-fail \
-                  $'    g_pConfigManager = makeUnique<CConfigManager>();\n    g_pConfigManager->init();' \
-                  $'    if (!g_pConfigManager) {\n        g_pConfigManager = makeUnique<CConfigManager>();\n        g_pConfigManager->init();\n    }'
               '';
               cmakeFlags = [
                 (lib.cmakeFeature "PLUGINDIR" "${placeholder "out"}/${pkgs.qt6.qtbase.qtPluginPrefix}")

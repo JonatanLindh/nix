@@ -1,7 +1,7 @@
 //! The system tray (StatusNotifierItem + DBusMenu), via the `system-tray` crate.
 //!
-//! Icons are resolved here, once per change, into gpui images: theme icons by name (see
-//! `icons`), or the pixel data an item sends. Raster icons come mostly grey, so coloured app icons sit with the monochrome bar icons; an item asking
+//! Icons are resolved here, once per change, into rune pixels: theme icons by name (SVGs
+//! rasterised, see `icons`), or the pixel data an item sends. Raster icons come mostly grey, so coloured app icons sit with the monochrome bar icons; an item asking
 //! for attention keeps its colour.
 
 use std::collections::HashMap;
@@ -9,16 +9,13 @@ use std::time::Duration;
 
 use futures::SinkExt;
 use futures::channel::mpsc::Sender;
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use gpui::RenderImage;
 use system_tray::client::{ActivateRequest, Client};
 use system_tray::item::{IconPixmap, StatusNotifierItem};
 use system_tray::menu::{MenuItem, MenuType, ToggleState, ToggleType, TrayMenu};
 use tokio::sync::OnceCell;
 
 use super::{Result, icons};
+use super::icons::Art;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
@@ -40,12 +37,9 @@ pub enum Status {
 
 #[derive(Clone)]
 pub enum Icon {
-    /// Drawn tinted, like the bar's own icons (or as-is when asking for attention).
-    Svg(PathBuf),
-    Raster {
-        grey: Arc<RenderImage>,
-        color: Arc<RenderImage>,
-    },
+    /// A theme SVG, drawn tinted like the bar's own icons (or as-is when asking for attention).
+    Svg(Art),
+    Raster { grey: Art, color: Art },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,7 +67,7 @@ async fn client() -> Result<&'static Client> {
 
 pub fn watch() -> futures::channel::mpsc::Receiver<Vec<Item>> {
     crate::runtime::stream(4, async |out| {
-        super::supervise("tray", Duration::from_secs(10), out, run).await
+        crate::runtime::supervise("tray", Duration::from_secs(10), out, run).await
     })
 }
 
@@ -235,7 +229,7 @@ fn hash(pixmaps: &[IconPixmap]) -> u64 {
 fn by_name(name: &str, theme_path: Option<&str>) -> Option<Icon> {
     let path = icons::path_for(name, theme_path)?;
     if path.extension().is_some_and(|e| e == "svg") {
-        return Some(Icon::Svg(path));
+        return icons::svg(&path, RASTER_SIZE).map(Icon::Svg);
     }
     let rgba = ::image::open(&path).ok()?.to_rgba8();
     let (w, h) = rgba.dimensions();
@@ -294,7 +288,7 @@ fn shrink(width: u32, height: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
 impl std::fmt::Debug for Icon {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Icon::Svg(path) => write!(f, "Svg({})", path.display()),
+            Icon::Svg(art) => write!(f, "Svg({art:?})"),
             Icon::Raster { .. } => f.write_str("Raster"),
         }
     }
@@ -305,7 +299,7 @@ impl PartialEq for Icon {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Icon::Svg(a), Icon::Svg(b)) => a == b,
-            (Icon::Raster { color: a, .. }, Icon::Raster { color: b, .. }) => Arc::ptr_eq(a, b),
+            (Icon::Raster { color: a, .. }, Icon::Raster { color: b, .. }) => a == b,
             _ => false,
         }
     }

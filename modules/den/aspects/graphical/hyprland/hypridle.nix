@@ -44,12 +44,13 @@
           enable = true;
           settings = {
             general = {
-              lock_cmd = "pidof hyprlock || uwsm-app -- hyprlock";
+              # The shell's lock screen; hyprlock when the shell isn't running.
+              lock_cmd = "shell msg lock || pidof hyprlock || uwsm-app -- hyprlock";
               after_sleep_cmd = "${dpms "on"}; ${unblank}";
               before_sleep_cmd = "loginctl lock-session";
-              # Hold off suspend until hyprlock has actually locked the session, so
-              # resume lands straight on a drawn lock screen instead of the desktop
-              # (or a console) while hyprlock is still starting.
+              # Hold off suspend until the session is actually locked, so resume
+              # lands straight on a drawn lock screen instead of the desktop (or a
+              # console) while the lock screen is still starting.
               inhibit_sleep = 3;
             };
 

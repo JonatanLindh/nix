@@ -5,7 +5,7 @@
 # through its Shelf context menu (below).
 # The shelf's state is in ~/.local/state/shelf.
 # Anything saved to ~/AddToShelf is moved onto the shelf.
-{ inputs, ... }:
+{ inputs, phone, ... }:
 {
   # Builds the shell's dependencies in a derivation of their own, so a change
   # to the shell doesn't rebuild them.
@@ -18,8 +18,11 @@
     };
 
   den.aspects.graphical.shell = {
+    # The lock screen checks the password with PAM, as this service.
+    nixos.security.pam.services.shell-lock = { };
+
     homeManager =
-      { self', pkgs, ... }:
+      { self', pkgs, config, ... }:
       let
         shell = self'.packages.shell;
       in
@@ -35,6 +38,104 @@
           imagemagick # crops screenshots out of the overlay's frozen frame
           libnotify # notify-send, for the screenshot notification and its actions
         ]);
+
+        # The hosts pinned to the bar, as pills between the clock and the status icons (the
+        # machine itself is left out). `peer` is the Tailscale name, which gives online/offline
+        # and is where dropped files go (Taildrop). `wake` sends a Wake-on-LAN packet from
+        # the router (OpenWrt's etherwake, over ssh on its Tailscale address). `kdeconnect` is
+        # the phone's KDE Connect device id (battery, ping, sharing).
+        xdg.configFile."shell/hosts.json".text = builtins.toJSON {
+          hosts = [
+            {
+              name = "desktop";
+              peer = "desktop";
+              icon = "desktop";
+              wake = {
+                ssh = "router";
+                interface = "br-lan";
+                mac = "a0:ad:9f:7d:e4:04";
+              };
+            }
+            {
+              name = "xps";
+              peer = "xps";
+              icon = "laptop";
+            }
+            {
+              name = "phone";
+              inherit (phone) peer kdeconnect;
+              icon = "phone";
+            }
+          ];
+        };
+
+        # The lock screen's backgrounds: hyprpaper's wallpapers, by monitor (blurred).
+        xdg.configFile."shell/lock.json".text = builtins.toJSON {
+          wallpapers = map (w: {
+            inherit (w) monitor path;
+          }) config.services.hyprpaper.settings.wallpaper;
+        };
+
+        # The jj repos the launcher's `@` (and `shell msg task`) can start a background Claude
+        # Code task in: each runs Claude Code in herdr, in a jj workspace of its own, shown in
+        # the bar's Claude panel, where its change can be applied (put before the working copy).
+        xdg.configFile."shell/agents.json".text = builtins.toJSON {
+          repos = [
+            {
+              name = "nix";
+              path = "~/nix";
+            }
+          ];
+        };
+
+        # The shell as an MCP server for Claude Code (`shell mcp`): the pinned hosts (wake,
+        # send files, the phone), the shelf, the calendar, notifications, and Claude sessions
+        # and background tasks.
+        programs.claude-code.mcpServers.shell = {
+          command = "${shell}/bin/shell";
+          args = [ "mcp" ];
+        };
+
+        # Claude's browser (packages/shell/src/services/browser.rs): before each Claude in
+        # Chrome call, `shell browser-hook` starts the browser out of sight if it isn't running,
+        # waits until its extension can answer, tells the bar's pill what the call does and
+        # brings the call's tab to the front; after it, `shell browser-hook post` learns the tabs
+        # from the answer. A plugin of its own, so ~/.claude/settings.json stays the user's.
+        programs.claude-code.plugins.shell-browser = pkgs.runCommand "claude-code-shell-browser" { } ''
+          install -Dm644 ${pkgs.writeText "plugin.json" (builtins.toJSON { name = "shell-browser"; })} \
+            $out/.claude-plugin/plugin.json
+          install -Dm644 ${
+            pkgs.writeText "hooks.json" (
+              builtins.toJSON {
+                hooks.PreToolUse = [
+                  {
+                    matcher = "mcp__claude-in-chrome__.*";
+                    hooks = [
+                      {
+                        type = "command";
+                        command = "${shell}/bin/shell browser-hook";
+                        # Starting the browser waits up to 25 s.
+                        timeout = 60;
+                      }
+                    ];
+                  }
+                ];
+                hooks.PostToolUse = [
+                  {
+                    matcher = "mcp__claude-in-chrome__.*";
+                    hooks = [
+                      {
+                        type = "command";
+                        command = "${shell}/bin/shell browser-hook post";
+                        timeout = 10;
+                      }
+                    ];
+                  }
+                ];
+              }
+            )
+          } $out/hooks/hooks.json
+        '';
 
         # Dolphin's context menu → Shelf: add or move the selected files, or take in what's
         # waiting in ~/AddToShelf (a folder copied in, which its watch doesn't catch). Two

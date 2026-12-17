@@ -72,6 +72,8 @@ hl.config({
     },
     misc = {
         disable_hyprland_logo = true,
+        -- A lock screen that restarts (the shell's, after a crash) takes the lock back over.
+        allow_session_lock_restore = true,
         key_press_enables_dpms  = true,
         mouse_move_enables_dpms = true,
     },
@@ -155,6 +157,17 @@ hl.workspace_rule({ workspace = "w[tv1]", gaps_out = 0, gaps_in = 0 })
 hl.workspace_rule({ workspace = "f[1]", gaps_out = 0, gaps_in = 0 })
 
 -- Window rules
+-- Claude's browser (the shell's `services::browser`): out of sight on its special workspace,
+-- where the shell launches it too. A hidden window gets no frame callbacks, so a tab brought
+-- to the front there never draws (and screenshots of it hang); `render_unfocused` keeps them
+-- coming. It only takes when the window opens, not set on one that's open.
+hl.window_rule({
+    name             = "claude-browser",
+    match            = { class = "^claude-browser$" },
+    workspace        = "special:claude-browser silent",
+    render_unfocused = true,
+})
+
 hl.window_rule({
     name        = "no-gaps-wtv1",
     match       = { float = false, workspace = "w[tv1]" },
@@ -189,11 +202,14 @@ hl.window_rule({
 })
 
 -- Layer rules
+-- The shell animates its own surfaces (packages/shell/src/leave.rs): Hyprland's fades would
+-- run over its own when one panel replaces another, and fade translucent glass out long before
+-- opaque icons. Not the session menu: its whole-screen blur is the compositor's, and only the
+-- compositor can fade it.
 hl.layer_rule({
-    name         = "shell-panel-blur",
-    match        = { namespace = "^shell$" },
-    blur_popups  = true,
-    ignore_alpha = 0.2,
+    name    = "shell-no-anim",
+    match   = { namespace = "^(shell|shell:(calendar|sound|network|bluetooth|power|tailscale|picker|host|agents|tray|history|launcher|shelf|osd|notifications)|shell-screenshot)$" },
+    no_anim = true,
 })
 
 -- Input devices
