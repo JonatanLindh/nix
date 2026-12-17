@@ -157,7 +157,11 @@ impl Saved {
         }
     }
 
+    /// `SHELL_STATE_DIR` overrides the directory, so a development copy keeps its own.
     fn path() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("SHELL_STATE_DIR") {
+            return Some(PathBuf::from(dir).join("notifications.json"));
+        }
         let state = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
@@ -296,7 +300,7 @@ mod tests {
     fn pictures_from_files_come_back() {
         let mut n = notification(4);
         n.picture = Some(Picture {
-            image: icons::Image::Svg("/tmp/shot.svg".into()),
+            image: icons::Image::Raster(icons::raster(1, 1, vec![0; 4]).unwrap()),
             avatar: false,
             path: Some("/tmp/shot.svg".into()),
         });
@@ -305,7 +309,7 @@ mod tests {
             (saved.image.as_str(), saved.avatar),
             ("/tmp/shot.svg", false)
         );
-        let restored = saved.restore(|p| Some(icons::Image::Svg(p.into())));
+        let restored = saved.restore(|_| Some(icons::Image::Raster(icons::raster(1, 1, vec![0; 4]).unwrap())));
         let picture = restored.notification.picture.clone().unwrap();
         assert_eq!(
             picture.path.as_deref(),

@@ -2,41 +2,41 @@
   lib,
   craneLib,
   rustPlatform,
-  applyPatches,
-  fetchCrate,
+  fetchFromGitHub,
   pkg-config,
   makeWrapper,
   libqalculate,
   tailscale,
   pkgs,
   wayland,
-  libxcb,
   libxkbcommon,
   vulkan-loader,
+  libGL,
   fontconfig,
-  freetype,
   dbus,
+  pam,
   pipewire,
 }:
 
-# Built with crane in two derivations: the dependencies (from Cargo.toml and Cargo.lock alone),
-# then the shell on top of their compiled artifacts. A change to the shell's own sources only
-# rebuilds the second; the dependencies build again only when the lock file or a patched crate
-# changes.
+# Built with crane in two derivations: the dependencies, rune among them (from Cargo.toml,
+# Cargo.lock and the pinned rune alone), then the shell on top of their compiled artifacts. A
+# change to the shell's own sources only rebuilds the second.
 let
   # Link with mold
   craneLibMold = craneLib.overrideScope (
     _: _: { stdenvSelector = p: p.stdenvAdapters.useMoldLinker p.stdenv; }
   );
 
-  patchedCrates = import ./patched-crates.nix { inherit applyPatches fetchCrate; };
+  rune = import ./rune.nix { inherit fetchFromGitHub; };
 
-  # gpui opens these with dlopen, so they go on the binary's rpath rather than only being linked.
+  # rune opens these with dlopen, so they go on the binary's rpath rather than only being linked.
   runtimeLibs = [
     wayland
-    libxcb
     libxkbcommon
     vulkan-loader
+    libGL
+    fontconfig
+    pipewire
   ];
 
   src = lib.fileset.toSource {
@@ -53,15 +53,10 @@ let
     inherit src;
     strictDeps = true;
 
-    # Where Cargo.toml's [patch.crates-io] looks for the patched gpui crates; both derivations
-    # need them.
+    # Where Cargo.toml's path dependency looks for rune; both derivations need it.
     postPatch = ''
       mkdir -p .patched
-      ${lib.concatStrings (
-        lib.mapAttrsToList (name: drv: ''
-          ln -sfn ${drv} .patched/${name}
-        '') patchedCrates
-      )}
+      ln -sfn ${rune} .patched/rune
     '';
 
     nativeBuildInputs = [
@@ -70,11 +65,10 @@ let
       rustPlatform.bindgenHook
     ];
 
+    # PAM checks the lock screen's password.
     buildInputs = runtimeLibs ++ [
-      fontconfig
-      freetype
       dbus
-      pipewire
+      pam
     ];
   };
 
@@ -99,7 +93,7 @@ craneLibMold.buildPackage (
     '';
 
     meta = {
-      description = "Hyprland desktop shell: bar, panels, launcher, notifications, shelf";
+      description = "Hyprland desktop shell on rune: bar, panels, launcher, notifications, shelf, screenshots";
       mainProgram = "shell";
       platforms = lib.platforms.linux;
     };

@@ -1,18 +1,19 @@
-//! Read-only calendar events for the calendar panel (Agenda.qml): the iCal feeds in
+//! Read-only calendar events for the calendar panel: the iCal feeds in
 //! ~/.config/quickshell-calendar/urls, cached, with recurring events expanded, in local time.
-//! The shell used to get them from `qs-calendar-events` (calendar/ in ~/nix); [`feeds`] and
-//! [`ical`] are its port.
+//! [`feeds`], [`ical`] and the model here are carried over from the shell's GPUI days; [`watch`] replaces
+//! its entity on the async runtime with a plain thread.
 //!
-//! Refreshed every 15 minutes, and when the calendar opens on data older than a minute.
+//! Refreshed every 15 minutes, and when a calendar opens on data older than a minute.
 
 mod feeds;
 mod ical;
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
-use gpui::{AppContext, Context, Entity};
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
 /// Opening the panel catches up, but not on every quick reopen.
@@ -37,7 +38,7 @@ impl Event {
 }
 
 /// What the feeds say.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Events {
     /// Sorted by start.
     pub events: Vec<Event>,
@@ -98,9 +99,91 @@ impl Events {
     }
 }
 
+/// What the calendars say, as a panel shows it.
+#[derive(Debug, Clone)]
+pub struct Agenda {
+    pub events: Events,
+    /// Read at least once.
+    pub loaded: bool,
+    /// When it was last read.
+    pub updated: Option<DateTime<Local>>,
+}
+
+impl Default for Agenda {
+    fn default() -> Self {
+        Self {
+            // Until the feeds say otherwise, so the panel says "Loading…".
+            events: Events { configured: true, ..Events::default() },
+            loaded: false,
+            updated: None,
+        }
+    }
+}
+
+/// Asks the agenda thread to catch up.
+#[derive(Clone)]
+pub struct Refresh(Sender<()>);
+
+impl Refresh {
+    /// A calendar opened: re-read if what's there is more than a minute old.
+    pub fn opened(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// What [`Refresh`]es ask, for [`watch`].
+pub struct Requests(Receiver<()>);
+
+/// A way to ask the agenda to catch up, made before the agenda starts (the calendars that ask
+/// are also where its results go).
+pub fn requests() -> (Refresh, Requests) {
+    let (tx, rx) = mpsc::channel();
+    (Refresh(tx), Requests(rx))
+}
+
+static LATEST: std::sync::Mutex<Option<Arc<Agenda>>> = std::sync::Mutex::new(None);
+
+/// The agenda as last read (for `shell msg query agenda`).
+pub fn latest() -> Option<Arc<Agenda>> {
+    LATEST.lock().unwrap().clone()
+}
+
+/// Reads the feeds now, every 15 minutes, and when asked through `requests`. `sink` gets each
+/// result, shared, since every display's calendar shows the same.
+pub fn watch(Requests(asked): Requests, sink: impl Fn(Arc<Agenda>) + Send + 'static) {
+    std::thread::Builder::new()
+        .name("agenda".into())
+        .spawn(move || {
+            let mut agenda = Agenda::default();
+            loop {
+                match fetch() {
+                    Ok(events) => {
+                        agenda.events = events;
+                        agenda.loaded = true;
+                        agenda.updated = Some(Local::now());
+                    }
+                    // Keeps what it had, with the problem on top.
+                    Err(e) => agenda.events.errors = vec![e],
+                }
+                let shared = Arc::new(agenda.clone());
+                *LATEST.lock().unwrap() = Some(shared.clone());
+                sink(shared);
+                // Until the next round, or a request once the data has gone stale.
+                loop {
+                    match asked.recv_timeout(EVERY) {
+                        Ok(()) if agenda.updated.is_some_and(|at| Local::now() - at <= STALE) => {}
+                        Ok(()) | Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            }
+        })
+        .expect("spawn the agenda");
+}
+
 /// Reads the feeds over the window the panel can show: from the start of last month, a bit over
-/// a year ahead. Off the UI thread (network and files). `Err` is a message for the panel.
-async fn fetch() -> Result<Events, String> {
+/// a year ahead. Blocking (network and files). `Err` is a message for the panel.
+fn fetch() -> Result<Events, String> {
     let today = Local::now().date_naive();
     let from = today
         .checked_sub_months(chrono::Months::new(1))
@@ -108,75 +191,8 @@ async fn fetch() -> Result<Events, String> {
         .unwrap_or(today)
         .and_time(NaiveTime::MIN);
     let to = from + TimeDelta::days(430);
-    let read = tokio::task::spawn_blocking(move || feeds::read(from, to))
-        .await
-        .map_err(|_| "couldn't read the calendars".to_string())??;
+    let read = feeds::read(from, to)?;
     Ok(Events::new(read.events, read.errors, read.configured))
-}
-
-/// The events on the UI side, refreshed in the background.
-pub struct Agenda {
-    pub events: Events,
-    /// Read at least once.
-    pub loaded: bool,
-    /// When it was last read.
-    pub updated: Option<DateTime<Local>>,
-    running: bool,
-}
-
-impl Agenda {
-    pub fn new(cx: &mut gpui::App) -> Entity<Self> {
-        cx.new(|cx: &mut Context<Self>| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    if this.update(cx, |agenda, cx| agenda.refresh(cx)).is_err() {
-                        break;
-                    }
-                    cx.background_executor().timer(EVERY).await;
-                }
-            })
-            .detach();
-            Self {
-                events: Events {
-                    // Until the feeds say otherwise, so the panel says "Loading…".
-                    configured: true,
-                    ..Events::default()
-                },
-                loaded: false,
-                updated: None,
-                running: false,
-            }
-        })
-    }
-
-    /// Reads the calendars again, unless that's already under way.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.running {
-            return;
-        }
-        self.running = true;
-        crate::runtime::then(cx, fetch(), |agenda, result, cx| {
-            agenda.running = false;
-            match result {
-                Ok(events) => {
-                    agenda.events = events;
-                    agenda.loaded = true;
-                    agenda.updated = Some(Local::now());
-                }
-                // Keeps what it had, with the problem on top.
-                Err(e) => agenda.events.errors = vec![e],
-            }
-            cx.notify();
-        });
-    }
-
-    /// The calendar opened: catch up if what's here is more than a minute old.
-    pub fn opened(&mut self, cx: &mut Context<Self>) {
-        let stale = self.updated.is_none_or(|at| Local::now() - at > STALE);
-        if !self.loaded || stale {
-            self.refresh(cx);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -222,7 +238,7 @@ mod tests {
             start: parse(start),
             end: parse(end),
             all_day,
-            title: format!("{start}"),
+            title: start.to_string(),
             location: String::new(),
             calendar: String::new(),
         }

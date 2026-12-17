@@ -20,6 +20,19 @@
     of = name: lib.filter (k: k.user == name) users;
   };
 
+  # My phone (not a host this flake builds), for aspects to take as an argument
+  # (`{ phone, ... }:`): the shell's phone pill (graphical/shell.nix) and KDE Connect
+  # (graphical/session.nix).
+  #   phone.kdeconnect   KDE Connect's id for it: made once by the app, it changes only when the
+  #                      app is reinstalled or its data cleared (then pair again and update it)
+  #   phone.peer         its Tailscale name
+  #   phone.address      its Tailscale address, where KDE Connect looks for it
+  _module.args.phone = {
+    kdeconnect = "284386721dfc43e9ac559032ee1cf536";
+    peer = "pixel-7-pro";
+    address = "100.111.145.37";
+  };
+
   den.schema.host =
     { config, lib, ... }:
     {

@@ -7,7 +7,7 @@ use futures::{SinkExt, StreamExt};
 use nmrs::{DeviceState, DeviceType, NetworkManager, WifiSecurity};
 
 use super::Result;
-use crate::theme;
+use crate::theme::P;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
@@ -94,18 +94,18 @@ impl State {
     }
 
     /// Wi-Fi switched off is a choice; anything else offline is a problem.
-    pub fn color(&self) -> gpui::Rgba {
+    pub fn color(&self) -> rune::Color {
         match &self.wifi {
-            _ if self.online() => theme::TEXT,
-            Some(Wifi { enabled: false, .. }) => theme::TEXT_FAINT,
-            _ => theme::WARN_TEXT,
+            _ if self.online() => P.text,
+            Some(Wifi { enabled: false, .. }) => P.text_faint,
+            _ => P.warn_text,
         }
     }
 }
 
 pub fn watch() -> futures::channel::mpsc::Receiver<State> {
     crate::runtime::stream(4, async |out| {
-        super::supervise("network", Duration::from_secs(5), out, run).await
+        crate::runtime::supervise("network", Duration::from_secs(5), out, run).await
     })
 }
 

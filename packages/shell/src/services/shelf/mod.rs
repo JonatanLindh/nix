@@ -31,7 +31,7 @@ use tokio::sync::broadcast;
 pub use actions::{Action, Options};
 pub use jobs::JobInfo as Job;
 pub use peers::Peer;
-pub use qr::Qr;
+pub use qr::{Qr, encode as encode_qr};
 pub use store::Item;
 pub use tools::{LinkQr, Outcome};
 
@@ -65,7 +65,9 @@ static EVENTS: LazyLock<broadcast::Sender<Event>> = LazyLock::new(|| broadcast::
 static SHELF: LazyLock<Shelf> = LazyLock::new(|| {
     let (store, events) = Store::load();
     // Files sent to this device by Taildrop go on the shelf.
-    tokio::spawn(taildrop::receive(store.clone()));
+    if !files::testing() {
+        tokio::spawn(taildrop::receive(store.clone()));
+    }
     // So do files saved to ~/AddToShelf.
     tokio::spawn(inbox::receive(store.clone()));
     // Items whose file went away (dragged out by a file manager that moves) leave the shelf.
@@ -94,6 +96,11 @@ static SHELF: LazyLock<Shelf> = LazyLock::new(|| {
 
 fn shelf() -> &'static Shelf {
     &SHELF
+}
+
+/// What's on the shelf.
+pub fn items() -> Vec<Item> {
+    shelf().store.items()
 }
 
 /// Loads the shelf and starts receiving Taildrop, without waiting for the UI to ask.

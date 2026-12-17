@@ -2,7 +2,7 @@
 //! lasts as long as the returned file descriptor stays open.
 
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use logind_zbus::manager::{InhibitType, ManagerProxy};
 
@@ -24,37 +24,46 @@ pub async fn inhibit() -> Option<Inhibitor> {
         .ok()
 }
 
-/// Caffeine's switch: on while the inhibitor is held.
-#[derive(Default)]
-pub struct Caffeine {
-    held: Option<Inhibitor>,
+static HELD: Mutex<Held> = Mutex::new(Held { inhibitor: None, pending: false });
+static SINK: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+
+struct Held {
+    inhibitor: Option<Inhibitor>,
     /// Asked logind, no answer yet.
     pending: bool,
 }
 
-impl Caffeine {
-    pub fn on(&self) -> bool {
-        self.held.is_some()
-    }
+/// Tells `sink` whether caffeine is on, now and on every change.
+pub fn watch(sink: impl Fn(bool) + Send + Sync + 'static) {
+    sink(false);
+    let _ = SINK.set(Box::new(sink));
+}
 
-    pub fn toggle(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.held.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.pending {
-            return;
-        }
-        self.pending = true;
-        let request = crate::runtime::spawn(inhibit());
-        cx.spawn(async move |this, cx| {
-            let held = request.await.ok().flatten();
-            this.update(cx, |caffeine, cx| {
-                caffeine.pending = false;
-                caffeine.held = held;
-                cx.notify();
-            })
-        })
-        .detach();
+fn publish(on: bool) {
+    if let Some(sink) = SINK.get() {
+        sink(on);
     }
+}
+
+/// Switches caffeine on (asking logind for the inhibitor) or off (dropping it).
+pub fn toggle() {
+    let mut held = HELD.lock().unwrap();
+    if held.inhibitor.take().is_some() {
+        drop(held);
+        publish(false);
+        return;
+    }
+    if held.pending {
+        return;
+    }
+    held.pending = true;
+    crate::runtime::detach(async {
+        let inhibitor = inhibit().await;
+        let on = inhibitor.is_some();
+        let mut held = HELD.lock().unwrap();
+        held.pending = false;
+        held.inhibitor = inhibitor;
+        drop(held);
+        publish(on);
+    });
 }

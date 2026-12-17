@@ -1,25 +1,26 @@
-//! The local time, once a minute on the minute.
+//! The local time.
+//!
+//! Ticks every second rather than sleeping to the next minute: a monotonic sleep doesn't count
+//! time spent suspended, so a minute-long sleep can leave the clock stale for up to a minute
+//! after resume. The tick is nearly free: the time goes into a `LiveText`, which wakes nothing
+//! when the string is unchanged, and the date only reaches the view when it changes.
 
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeDelta, Timelike};
-use futures::SinkExt;
-use futures::channel::mpsc::Receiver;
+use chrono::{DateTime, Local};
 
-pub fn watch() -> Receiver<DateTime<Local>> {
-    crate::runtime::stream(1, async |mut out| {
-        loop {
-            let now = Local::now();
-            if out.send(now).await.is_err() {
-                return;
+/// Calls `tick` with the time now and then about once a second.
+pub fn watch(mut tick: impl FnMut(DateTime<Local>) + Send + 'static) {
+    std::thread::Builder::new()
+        .name("clock".into())
+        .spawn(move || {
+            loop {
+                let now = Local::now();
+                tick(now);
+                // Just past the next second, so a minute rolls over on time.
+                let into = now.timestamp_subsec_millis() as u64;
+                std::thread::sleep(Duration::from_millis(1005 - into.min(1000)));
             }
-            // Wake just after the next minute starts.
-            let into_minute = TimeDelta::seconds(now.second().into())
-                + TimeDelta::nanoseconds(now.nanosecond().into());
-            let wait = (TimeDelta::minutes(1) - into_minute)
-                .to_std()
-                .unwrap_or_default();
-            tokio::time::sleep(wait + Duration::from_millis(5)).await;
-        }
-    })
+        })
+        .expect("spawn the clock");
 }

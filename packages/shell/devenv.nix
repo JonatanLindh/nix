@@ -5,18 +5,17 @@
 }:
 
 let
+  # rune opens these with dlopen at runtime.
   runtimeLibs = with pkgs; [
     wayland
-    libxcb
     libxkbcommon
     vulkan-loader
+    libGL
     fontconfig
-    freetype
-    dbus
     pipewire
   ];
 
-  patchedCrates = import ./nix/patched-crates.nix { inherit (pkgs) applyPatches fetchCrate; };
+  rune = import ./nix/rune.nix { inherit (pkgs) fetchFromGitHub; };
 in
 {
   claude.code.enable = true;
@@ -30,7 +29,8 @@ in
     with pkgs;
     [
       pkg-config
-      dioxus-cli
+      dbus
+      pam # the lock screen checks the password with PAM
       libqalculate # qalc, for the launcher's calculator
     ]
     ++ import ./nix/shelf-tools.nix pkgs
@@ -40,17 +40,15 @@ in
   # pipewire-sys generates its bindings with bindgen, which needs libclang.
   env.LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 
-  # Store files all have the same mtime, so Cargo can't see a patched crate change: when a link
-  # moves to a new store path, its crate is cleaned so the next build compiles it again.
+  # .patched/rune is the pinned rune (./nix/rune.nix). To work against a local checkout
+  # instead, point the link at it (`ln -sfn ~/Dev/rune-upstream .patched/rune`); entering the
+  # shell again puts it back. Store files all have the same mtime, so Cargo can't see rune
+  # change: when the link moves, rune is cleaned so the next build compiles it again.
   enterShell = ''
     mkdir -p .patched
-    ${lib.concatStrings (
-      lib.mapAttrsToList (name: drv: ''
-        if [ "$(readlink .patched/${name})" != "${drv}" ]; then
-          ln -sfn ${drv} .patched/${name}
-          cargo clean -p ${name} >/dev/null 2>&1 || true
-        fi
-      '') patchedCrates
-    )}
+    if [ "$(readlink .patched/rune)" != "${rune}" ]; then
+      ln -sfn ${rune} .patched/rune
+      cargo clean -p rune >/dev/null 2>&1 || true
+    fi
   '';
 }

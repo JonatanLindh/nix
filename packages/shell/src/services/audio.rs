@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 
 use super::wirehose::state::{Device as PwDevice, Node, Route as PwRoute, State as Graph};
 use super::wirehose::{Event, ObjectId, Session, StateEvent};
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
@@ -91,21 +90,22 @@ struct Shared {
 
 static SHARED: Mutex<Option<Arc<Mutex<Shared>>>> = Mutex::new(None);
 
-pub fn watch() -> UnboundedReceiver<State> {
-    let (tx, rx) = unbounded();
+/// Starts the sound service: `sink` gets what to show on every change, from the server or made
+/// here. `None` while there's no sound server.
+pub fn watch(sink: impl Fn(Option<State>) + Send + 'static) {
+    SHOWN.lock().unwrap().sink = Some(Box::new(sink));
     std::thread::Builder::new()
         .name("pipewire-watch".into())
-        .spawn(move || run(tx))
+        .spawn(run)
         .expect("pipewire thread");
-    rx
 }
 
 /// Keeps a session up for as long as anyone listens, reconnecting after PipeWire restarts. The
 /// session ends itself when the connection goes (an error about the core); errors about single
 /// objects, a Bluetooth node failing say, are only logged.
-fn run(tx: UnboundedSender<State>) {
+fn run() {
     let mut last_error = String::new();
-    while !tx.is_closed() {
+    loop {
         let (events_tx, events) = std::sync::mpsc::channel();
         let session = match Session::spawn(move |event| events_tx.send(event).is_ok()) {
             Ok(session) => session,
@@ -155,17 +155,13 @@ fn run(tx: UnboundedSender<State>) {
             let state = snapshot(&shared.lock().unwrap().graph);
             if last.as_ref() != Some(&state) {
                 last = Some(state.clone());
-                if tx.unbounded_send(state).is_err() {
-                    return;
-                }
+                Shown::reported(Some(state));
             }
         }
         // The session's thread has ended: its events are all in.
         *SHARED.lock().unwrap() = None;
         // Nothing is known about the devices until the next session reports.
-        if tx.unbounded_send(State::default()).is_err() {
-            return;
-        }
+        Shown::reported(None);
         std::thread::sleep(Duration::from_secs(2));
     }
 }
@@ -492,89 +488,43 @@ fn snapshot(graph: &Graph) -> State {
     }
 }
 
-/// Sound on the UI side: the server's state as last reported, plus the changes made here that
-/// the server hasn't caught up with.
-pub struct Audio {
-    /// `None` until PipeWire reports (or while there is none).
-    pub state: Option<State>,
+/// What the UI shows: the server's state as last reported, plus the changes made here that the
+/// server hasn't caught up with. Every change goes to the sink at once, so the bar and the panel
+/// agree, and a dragged slider moves without waiting for PipeWire.
+#[derive(Default)]
+struct Shown {
+    state: Option<State>,
     /// The device whose volume was just changed here, and when: the server's reports of the
     /// steps before it arrive afterwards, and mustn't move the slider back.
     hold: Option<(DeviceId, Instant)>,
+    sink: Option<Box<dyn Fn(Option<State>) + Send>>,
 }
 
-impl Audio {
-    pub fn new(cx: &mut gpui::App) -> gpui::Entity<Self> {
-        use futures::StreamExt;
-        use gpui::AppContext;
-        cx.new(|cx: &mut gpui::Context<Self>| {
-            cx.spawn(async move |this, cx| {
-                let mut reports = watch();
-                while let Some(state) = reports.next().await {
-                    let alive = this.update(cx, |audio, cx| {
-                        audio.reported(state);
-                        cx.notify();
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-            Self {
-                state: None,
-                hold: None,
+static SHOWN: Mutex<Shown> = Mutex::new(Shown { state: None, hold: None, sink: None });
+
+impl Shown {
+    fn publish(&self) {
+        if let Some(sink) = &self.sink {
+            sink(self.state.clone());
+        }
+    }
+
+    /// A report from the sound server. For a moment after a local change, the device keeps the
+    /// value set here: reports of the earlier steps of a drag arrive late.
+    fn reported(mut state: Option<State>) {
+        const HOLD: Duration = Duration::from_millis(400);
+        let mut shown = SHOWN.lock().unwrap();
+        if let Some((id, at)) = shown.hold
+            && at.elapsed() < HOLD
+            && let Some(local) = shown.devices_mut(id).next().map(|d| (d.volume, d.muted))
+            && let Some(state) = &mut state
+        {
+            for device in state.devices_mut(id) {
+                (device.volume, device.muted) = local;
             }
-        })
-    }
-
-    /// The device sound goes to.
-    pub fn output(&self) -> Option<&Device> {
-        self.state.as_ref()?.output.as_ref()
-    }
-
-    /// Shows the new volume (0–1) right away and sends it on; the slider doesn't wait for the
-    /// server.
-    pub fn set_volume(&mut self, id: DeviceId, value: f32, cx: &mut gpui::Context<Self>) {
-        let mut sent = None;
-        for device in self.devices_mut(id) {
-            device.volume = value;
-            device.muted = false;
-            sent.get_or_insert_with(|| device.clone());
         }
-        if let Some(device) = sent {
-            self.hold = Some((id, Instant::now()));
-            send(Command::Volume(device, value));
-            cx.notify();
-        }
-    }
-
-    /// The output's volume, two percent up or down.
-    pub fn nudge(&mut self, up: bool, cx: &mut gpui::Context<Self>) {
-        if let Some(output) = self.output() {
-            let step = if up { 0.02 } else { -0.02 };
-            let (id, value) = (output.id, (output.volume + step).clamp(0., 1.));
-            self.set_volume(id, value, cx);
-        }
-    }
-
-    pub fn toggle_mute(&mut self, id: DeviceId, cx: &mut gpui::Context<Self>) {
-        let mut sent = None;
-        for device in self.devices_mut(id) {
-            device.muted = !device.muted;
-            sent.get_or_insert_with(|| device.clone());
-        }
-        if let Some(device) = sent {
-            let muted = device.muted;
-            send(Command::Mute(device, muted));
-            cx.notify();
-        }
-    }
-
-    /// Makes `id` the default output or input.
-    pub fn set_default(&mut self, id: DeviceId) {
-        if let Some(device) = self.devices_mut(id).next() {
-            send(Command::Default(device.clone()));
-        }
+        shown.state = state;
+        shown.publish();
     }
 
     /// Every copy of the device `id` in the state (the lists, and output or input).
@@ -582,19 +532,54 @@ impl Audio {
         self.state.iter_mut().flat_map(move |s| s.devices_mut(id))
     }
 
-    /// A report from the sound server. For a moment after a local change, the device keeps the
-    /// value set here: reports of the earlier steps of a drag arrive late.
-    fn reported(&mut self, mut state: State) {
-        const HOLD: Duration = Duration::from_millis(400);
-        if let Some((id, at)) = self.hold
-            && at.elapsed() < HOLD
-            && let Some(local) = self.devices_mut(id).next().map(|d| (d.volume, d.muted))
-        {
-            for device in state.devices_mut(id) {
-                (device.volume, device.muted) = local;
-            }
+    /// Applies `change` to every copy of `id`, shows it, and returns the device as changed.
+    fn change(id: DeviceId, change: impl Fn(&mut Device)) -> Option<Device> {
+        let mut shown = SHOWN.lock().unwrap();
+        let mut changed = None;
+        for device in shown.devices_mut(id) {
+            change(device);
+            changed.get_or_insert_with(|| device.clone());
         }
-        self.state = Some(state);
+        if changed.is_some() {
+            shown.publish();
+        }
+        changed
+    }
+}
+
+/// Sets `id`'s volume (0–1, unmuting it): shown right away and sent on.
+pub fn set_volume(id: DeviceId, value: f32) {
+    let value = value.clamp(0., 1.);
+    let changed = Shown::change(id, |d| {
+        d.volume = value;
+        d.muted = false;
+    });
+    if let Some(device) = changed {
+        SHOWN.lock().unwrap().hold = Some((id, Instant::now()));
+        send(Command::Volume(device, value));
+    }
+}
+
+/// The output's volume, two percent up or down.
+pub fn nudge(up: bool) {
+    let output = SHOWN.lock().unwrap().state.as_ref().and_then(|s| s.output.clone());
+    if let Some(output) = output {
+        set_volume(output.id, output.volume + if up { 0.02 } else { -0.02 });
+    }
+}
+
+pub fn toggle_mute(id: DeviceId) {
+    if let Some(device) = Shown::change(id, |d| d.muted = !d.muted) {
+        let muted = device.muted;
+        send(Command::Mute(device, muted));
+    }
+}
+
+/// Makes `id` the default output or input.
+pub fn set_default(id: DeviceId) {
+    let device = SHOWN.lock().unwrap().devices_mut(id).next().cloned();
+    if let Some(device) = device {
+        send(Command::Default(device));
     }
 }
 

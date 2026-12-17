@@ -91,7 +91,7 @@ async fn proxy(connection: &zbus::Connection) -> Result<zbus::Proxy<'static>> {
 /// `None` while there's no profiles daemon.
 pub fn watch() -> futures::channel::mpsc::Receiver<Option<State>> {
     crate::runtime::stream(4, async |out| {
-        super::supervise("power profiles", Duration::from_secs(30), out, run).await
+        crate::runtime::supervise("power profiles", Duration::from_secs(30), out, run).await
     })
 }
 
@@ -151,76 +151,71 @@ async fn set(profile: Profile) {
     }
 }
 
-/// The profile on the UI side: the daemon's, or the one just picked while the daemon catches up.
-pub struct PowerProfiles {
-    /// `None` while there's no daemon.
-    pub state: Option<State>,
-    pending: Option<Profile>,
-    /// Bumped on each pick, so only the last one's timers act.
-    picks: u64,
-}
-
 /// Rapid clicks only move the shown profile; the daemon gets the final choice once they stop,
 /// since tlp-pd applies (and reports back) every profile it's sent, in order.
 const APPLY_AFTER: Duration = Duration::from_millis(400);
 /// The pick is shown until the daemon has caught up.
 const SETTLE: Duration = Duration::from_secs(3);
 
-impl PowerProfiles {
-    pub fn new(cx: &mut gpui::App) -> gpui::Entity<Self> {
-        use gpui::AppContext;
-        cx.new(|cx: &mut gpui::Context<Self>| {
-            cx.spawn(async move |this, cx| {
-                let mut reports = watch();
-                while let Some(state) = reports.next().await {
-                    let alive = this.update(cx, |p, cx| {
-                        if p.state != state {
-                            p.state = state;
-                            cx.notify();
-                        }
-                    });
-                    if alive.is_err() {
-                        break;
-                    }
-                }
-            })
-            .detach();
-            Self {
-                state: None,
-                pending: None,
-                picks: 0,
-            }
-        })
-    }
+/// The daemon's state with the last pick shown in place of its active profile while the daemon
+/// catches up.
+struct Shown {
+    daemon: Option<State>,
+    pending: Option<Profile>,
+    /// Bumped on each pick, so only the last one's timers act.
+    picks: u64,
+}
 
-    /// The profile to show.
-    pub fn profile(&self) -> Option<Profile> {
-        self.pending
-            .or_else(|| self.state.as_ref().map(|s| s.active))
-    }
+static SHOWN: std::sync::Mutex<Shown> = std::sync::Mutex::new(Shown { daemon: None, pending: None, picks: 0 });
+static SINK: std::sync::OnceLock<Box<dyn Fn(Option<State>) + Send + Sync>> = std::sync::OnceLock::new();
 
-    pub fn set(&mut self, profile: Profile, cx: &mut gpui::Context<Self>) {
-        self.pending = Some(profile);
-        self.picks += 1;
-        let pick = self.picks;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(APPLY_AFTER).await;
-            let latest = this.read_with(cx, |p, _| p.picks == pick).unwrap_or(false);
-            if !latest {
-                return;
-            }
-            crate::runtime::detach(set(profile));
-            cx.background_executor().timer(SETTLE).await;
-            let _ = this.update(cx, |p, cx| {
-                if p.picks == pick {
-                    p.pending = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+impl Shown {
+    fn state(&self) -> Option<State> {
+        let mut state = self.daemon.clone()?;
+        state.active = self.pending.unwrap_or(state.active);
+        Some(state)
     }
+}
+
+fn publish() {
+    let state = SHOWN.lock().unwrap().state();
+    if let Some(sink) = SINK.get() {
+        sink(state);
+    }
+}
+
+/// Calls `sink` with the profile to show (`None` while there's no daemon) on every change.
+pub fn watch_shown(sink: impl Fn(Option<State>) + Send + Sync + 'static) {
+    let _ = SINK.set(Box::new(sink));
+    crate::runtime::forward(watch(), |daemon| {
+        SHOWN.lock().unwrap().daemon = daemon;
+        publish();
+    });
+}
+
+/// Picks `profile`: shown at once, sent to the daemon once the clicks stop.
+pub fn pick(profile: Profile) {
+    let pick = {
+        let mut shown = SHOWN.lock().unwrap();
+        shown.pending = Some(profile);
+        shown.picks += 1;
+        shown.picks
+    };
+    publish();
+    crate::runtime::detach(async move {
+        tokio::time::sleep(APPLY_AFTER).await;
+        if SHOWN.lock().unwrap().picks != pick {
+            return;
+        }
+        set(profile).await;
+        tokio::time::sleep(SETTLE).await;
+        let mut shown = SHOWN.lock().unwrap();
+        if shown.picks == pick {
+            shown.pending = None;
+            drop(shown);
+            publish();
+        }
+    });
 }
 
 #[cfg(test)]

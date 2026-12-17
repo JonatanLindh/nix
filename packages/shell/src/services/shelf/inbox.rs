@@ -83,6 +83,10 @@ async fn run(store: &Store) -> anyhow::Result<()> {
 }
 
 fn folder() -> anyhow::Result<PathBuf> {
+    // A development copy watches its own, or it would take the running shell's arrivals.
+    if super::files::testing() {
+        return Ok(super::files::state_dir()?.join(FOLDER));
+    }
     let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("HOME isn't set"))?;
     Ok(PathBuf::from(home).join(FOLDER))
 }

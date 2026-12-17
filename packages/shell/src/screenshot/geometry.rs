@@ -1,6 +1,6 @@
 //! The capture overlay's arithmetic (ScreenshotOverlay.qml): the selection and its drags, the
 //! window under the pointer, the dimmed frame around the target, and the names and labels the
-//! captures get. Kept free of gpui so it can be tested.
+//! captures get. Kept free of the UI so it can be tested.
 
 use chrono::{DateTime, Local};
 
