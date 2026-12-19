@@ -10,7 +10,7 @@
           skim
           wget
           curl
-          tldr
+          tlrc
           usbutils
           pciutils
 
