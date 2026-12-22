@@ -12,10 +12,10 @@
   # den is pinned to a release: it is being rebuilt on gen (sini), so its
   # APIs move between releases, and an upgrade should be a decision, not a
   # weekly update.
-  ##CHECK: github_release_newer(denful/den, v0.20.0)
+  ##CHECK: github_release_newer(denful/den, v0.21.0)
   ## Report only, change nothing. Upgrading den is done by hand: read the
   ## release's migration notes, then change the tag here and in this marker.
-  flake-file.inputs.den.url = "github:denful/den/v0.20.0";
+  flake-file.inputs.den.url = "github:denful/den/v0.21.0";
 
   # `<core/nix>` is den.aspects.core.nix and `<den/primary-user>` a battery.
   # A file that uses them takes `__findFile` as an argument.

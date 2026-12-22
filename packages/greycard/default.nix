@@ -27,6 +27,7 @@
   libxrandr,
   dbus,
   sqlite,
+  libheif,
   stdenv,
   # rustc's -C target-cpu; hosts pass their `march`. x86-64-v3 is the floor
   # the ONNX Runtime library already has.
@@ -38,15 +39,15 @@ let
     _: _: { stdenvSelector = p: p.stdenvAdapters.useMoldLinker p.stdenv; }
   );
 
-  ##CHECK: github_release_newer(jessolmstead/greycard, v0.13.1)
+  ##CHECK: github_release_newer(jessolmstead/greycard, v0.14.1)
   ## Report only, change nothing.
-  version = "0.13.1";
+  version = "0.14.1";
 
   src = fetchFromGitHub {
     owner = "jessolmstead";
     repo = "greycard";
     tag = "v${version}";
-    hash = "sha256-mFG7bePzAAVTfleB6i1Yr4El6VBFV68V3Bv+8ezW3mI=";
+    hash = "sha256-jqhx39DR9of1OqwxlohP7Om983rRxk2jA4RH3PwrhME=";
   };
 
   # crates/ort-dylib/src/main.rs: DIST for x86_64 Linux. A new ort in
@@ -57,7 +58,8 @@ let
     sha256 = ortSha256;
   };
 
-  # What winit, Slint and wgpu dlopen at run time, so they go on the rpath.
+  # What winit, Slint and wgpu dlopen at run time, so they go on the rpath;
+  # libheif, greycard's own, for HEIC and HEIF.
   runtimeLibs = [
     fontconfig
     freetype
@@ -69,6 +71,7 @@ let
     libxcursor
     libxi
     libxrandr
+    libheif
   ];
 
   commonArgs = {
@@ -92,7 +95,23 @@ let
     env.RUSTFLAGS = "-C target-cpu=${targetCpu}";
   };
 
-  cargoArtifacts = craneLibMold.buildDepsOnly commonArgs;
+  # Upstream patches crates with copies in vendor/ (slint's femtovg renderer,
+  # [patch.crates-io] in Cargo.toml). They are dependencies, so they keep
+  # their real sources where crane would make every path crate a stub.
+  cargoArtifacts = craneLibMold.buildDepsOnly (
+    commonArgs
+    // {
+      dummySrc = craneLibMold.mkDummySrc {
+        inherit src;
+        extraDummyScript = ''
+          if [ -d ${src}/vendor ]; then
+            rm -rf $out/vendor
+            cp -r ${src}/vendor $out/vendor
+          fi
+        '';
+      };
+    }
+  );
 in
 craneLibMold.buildPackage (
   commonArgs

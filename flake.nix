@@ -7,7 +7,7 @@
 
   inputs = {
     crane.url = "github:ipetkov/crane";
-    den.url = "github:denful/den/v0.20.0";
+    den.url = "github:denful/den/v0.21.0";
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
