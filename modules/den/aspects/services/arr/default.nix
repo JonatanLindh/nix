@@ -505,6 +505,25 @@ in
                   "radarr.service"
                 ];
               };
+              # Recyclarr runs daily on its timer, which a switch leaves alone;
+              # this runs it too at boot and whenever its config changes, so a
+              # changed profile reaches Sonarr and Radarr straight away. It only
+              # starts the run (as the timer would), so a switch doesn't wait
+              # for it, and `systemctl status recyclarr` shows how it went.
+              recyclarr-on-change = {
+                description = "Run Recyclarr when its config changes";
+                wantedBy = [ "multi-user.target" ];
+                after = [
+                  "sonarr.service"
+                  "radarr.service"
+                ];
+                restartTriggers = [ (builtins.toJSON config.services.recyclarr.configuration) ];
+                serviceConfig = {
+                  Type = "oneshot";
+                  RemainAfterExit = true;
+                  ExecStart = "${config.systemd.package}/bin/systemctl start --no-block recyclarr.service";
+                };
+              };
 
               # Applies _tofu.nix at boot and whenever it changes. Its state
               # (which objects it made, with the secrets in them) stays here,
