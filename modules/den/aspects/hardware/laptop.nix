@@ -1,5 +1,6 @@
 # Battery life and thermals on an Intel laptop. TLP profiles: AC is fast,
 # battery and "saver" trade speed for runtime; charging stops at 80%.
+# EasyEffects only runs when started.
 {
   den.aspects.hardware.laptop = {
     nixos = {
@@ -77,5 +78,14 @@
         };
       };
     };
+
+    # EasyEffects stays off until started (the shell's sound panel has a Start button)
+    homeManager =
+      { config, lib, ... }:
+      {
+        systemd.user.services.easyeffects.Install.WantedBy = lib.mkIf config.services.easyeffects.enable (
+          lib.mkForce [ ]
+        );
+      };
   };
 }
