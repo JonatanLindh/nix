@@ -33,6 +33,11 @@
     address = "100.111.145.37";
   };
 
+  # My domain, for aspects to take as an argument (`{ domain, ... }:`). Its
+  # registrar and DNS are Cloudflare; hosts get certificates for
+  # <host>.<domain> and *.<host>.<domain> (services/acme.nix).
+  _module.args.domain = "lindh.dev";
+
   den.schema.host =
     { config, lib, ... }:
     {

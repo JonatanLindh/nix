@@ -54,6 +54,7 @@ in
       (<core/tmp> "disk")
       <hardware/firmware>
       <hardware/hdd>
+      <services/proxy>
       (<storage/pool> (
         drives
         // {

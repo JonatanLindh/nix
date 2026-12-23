@@ -66,7 +66,8 @@
 #
 # Web UIs on localhost and Tailscale (not the LAN): Sonarr 8989, Radarr
 # 7878, Prowlarr 9696, Jackett 9117, Decypharr 8282, qBittorrent 8080, Seerr
-# 5055, Bazarr 6767. Each asks for a login on first visit (Jackett's
+# 5055, Bazarr 6767; and with services/proxy at https://<name>.<host>.<domain>
+# (sonarr.desktop.lindh.dev). Each asks for a login on first visit (Jackett's
 # password is from sops, jackett-admin-password); for Sonarr, Radarr and
 # Prowlarr there's no sign-up form: stop it, set AuthenticationMethod to
 # External in its config.xml, start it, and set Forms with a user under
@@ -88,7 +89,7 @@
 # - Decypharr: TorBox and its API key. Download mode is already the default.
 # - Seerr: Jellyfin (localhost:8096), Sonarr and Radarr.
 # - Bazarr: Sonarr and Radarr, subtitle providers and languages.
-{ lib, ... }:
+{ domain, lib, ... }:
 let
   ports = {
     sonarr = 8989;
@@ -205,6 +206,8 @@ in
         let
           netns = import ./_netns.nix { inherit lib pkgs; };
           withVpn = vpn != null;
+          # The web UIs, by name: on Tailscale and behind services/proxy
+          webUis = removeAttrs ports ([ "trawl" ] ++ lib.optional (!withVpn) "qbittorrent");
           arrApps = [
             "sonarr"
             "radarr"
@@ -682,10 +685,18 @@ in
               "d ${media}/books 2775 ${host.owner} media -"
             ];
 
+            services.nginx.virtualHosts = lib.mapAttrs' (
+              name: port:
+              lib.nameValuePair "${name}.${host.name}.${domain}" {
+                locations."/" = {
+                  proxyPass = "http://127.0.0.1:${toString port}";
+                  proxyWebsockets = true;
+                };
+              }
+            ) webUis;
+
             networking.firewall = {
-              interfaces.tailscale0.allowedTCPPorts = lib.attrValues (
-                removeAttrs ports ([ "trawl" ] ++ lib.optional (!withVpn) "qbittorrent")
-              );
+              interfaces.tailscale0.allowedTCPPorts = lib.attrValues webUis;
 
               # From the namespaces to here: Sonarr and Radarr only
               # (Decypharr's and Prowlarr's calls to them)

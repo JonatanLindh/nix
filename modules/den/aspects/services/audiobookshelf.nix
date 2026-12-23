@@ -4,11 +4,12 @@
 #   (<services/audiobookshelf> { media = "/srv/storage/media"; })
 #
 # The web UI is on port 13378, on the LAN and Tailscale (like Jellyfin), and
+# at https://audiobookshelf.<host>.<domain> with services/proxy. It
 # asks for a root user on first visit. Libraries go there too: Audiobooks
 # at media/audiobooks (one folder per book, Author/Title/…) and Podcasts at
 # media/podcasts, which it downloads into itself. The rest (users, progress,
 # covers and metadata) is kept in /var/lib/audiobookshelf.
-{ lib, ... }:
+{ domain, lib, ... }:
 let
   port = 13378;
 in
@@ -25,6 +26,13 @@ in
             host = "0.0.0.0";
             inherit port;
             openFirewall = true;
+          };
+
+          services.nginx.virtualHosts."audiobookshelf.${host.name}.${domain}".locations."/" = {
+            proxyPass = "http://127.0.0.1:${toString port}";
+            proxyWebsockets = true;
+            # Uploads are whole audiobooks
+            extraConfig = "client_max_body_size 0;";
           };
 
           users.groups.media = { };

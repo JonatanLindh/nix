@@ -2,14 +2,15 @@
 #
 #   (<services/jellyfin> { media = "/srv/storage/media"; })
 #
-# The web UI is on port 8096, on the LAN and Tailscale. Libraries and users
+# The web UI is on port 8096, on the LAN and Tailscale, and at
+# https://jellyfin.<host>.<domain> with services/proxy. Libraries and users
 # are set up there and kept in /var/lib/jellyfin; transcoding is set here
 # (it overwrites the dashboard's transcoding page at each start).
 # `media` belongs to the group media, which the host's owner and Jellyfin
 # are in (and later whatever else fills it). Jellyfin knows films by their
 # path: keep `media` the same on every host, so /var/lib/jellyfin (users,
 # watch history) can be copied from one to another.
-{ lib, ... }:
+{ domain, lib, ... }:
 let
   # Each GPU vendor's transcoding: what the GPUs I have decode and encode
   gpus = {
@@ -79,6 +80,11 @@ in
           systemd.services.jellyfin.serviceConfig.DeviceAllow = lib.mkIf (host.gpu == "amd") [
             "/dev/kfd rw"
           ];
+
+          services.nginx.virtualHosts."jellyfin.${host.name}.${domain}".locations."/" = {
+            proxyPass = "http://127.0.0.1:8096";
+            proxyWebsockets = true;
+          };
 
           users.groups.media = { };
           users.users.jellyfin.extraGroups = [ "media" ];

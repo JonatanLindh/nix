@@ -11,7 +11,7 @@
 #   })
 #
 # The web UI is on port 3030 (fixed by its image), on localhost and
-# Tailscale. Its first visit is a setup wizard, whose settings are rows in
+# Tailscale, and at https://readmeabook.<host>.<domain> with services/proxy. Its first visit is a setup wizard, whose settings are rows in
 # its database (some encrypted with a key it makes on its first start), so
 # they're set there rather than here:
 #
@@ -42,7 +42,7 @@
 #
 # The rest (users, requests, notifications, ranking) is set in its UI and
 # kept in its database and /var/lib/readmeabook.
-{ lib, ... }:
+{ domain, lib, ... }:
 let
   port = 3030;
   redisPort = 6380;
@@ -57,6 +57,7 @@ in
       nixos =
         {
           config,
+          host,
           pkgs,
           ...
         }:
@@ -187,6 +188,11 @@ in
           ];
 
           networking.firewall.interfaces.tailscale0.allowedTCPPorts = [ port ];
+
+          services.nginx.virtualHosts."readmeabook.${host.name}.${domain}".locations."/" = {
+            proxyPass = "http://127.0.0.1:${toString port}";
+            proxyWebsockets = true;
+          };
         };
     };
 }
