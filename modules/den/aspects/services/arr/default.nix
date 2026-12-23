@@ -116,15 +116,37 @@ let
   groups = map (trash_id: {
     inherit trash_id;
   });
+  # Sonarr's series profiles
+  webHd = "72dae194fc92bf828f32cde7744e51a1"; # WEB-1080p
+  web4k = "c4cadd6b35b95f62c3d47a408e53e2f7"; # WEB-2160p (Combined): 2160p, else 1080p
+  # A season pack's score is lowered by this (below). The profiles take
+  # nothing under 0, so their floor goes down as far: a pack with
+  # nothing else to its score stays allowed, while the unwanted formats
+  # (-10000) are still turned away.
+  seasonPackPenalty = 10;
+  seasonPackFloor = p: p // { min_format_score = -seasonPackPenalty; };
   # Given the API keys' files (which its module passes in as credentials)
   recyclarr = apiKey: {
     sonarr.series = {
       base_url = "http://localhost:${toString ports.sonarr}";
       api_key._secret = apiKey "sonarr";
       quality_definition.type = "series";
-      quality_profiles = map profile [
-        "72dae194fc92bf828f32cde7744e51a1" # WEB-1080p
-        "c4cadd6b35b95f62c3d47a408e53e2f7" # WEB-2160p (Combined): 2160p, else 1080p
+      quality_profiles = map (trash_id: seasonPackFloor (profile trash_id)) [
+        webHd
+        web4k
+      ];
+      # Episodes before a season pack of the same quality, so the first
+      # episode can start while the rest download (Sonarr prefers the pack
+      # otherwise). Only a tiebreak: a pack that's better by more still wins.
+      custom_formats = [
+        {
+          trash_ids = [ "3bc5f395426614e155e585a2f056cdf1" ]; # Season Pack
+          assign_scores_to = map (trash_id: { inherit trash_id; }) [
+            webHd
+            web4k
+          ];
+          score = -seasonPackPenalty;
+        }
       ];
       custom_format_groups.add = groups [
         "158188097a58d7687dee647e04af0da3" # [Optional] Golden Rule HD
