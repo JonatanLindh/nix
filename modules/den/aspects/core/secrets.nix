@@ -23,10 +23,12 @@ let
     # The arr stack's: AirVPN's WireGuard keys, qBittorrent's login
     "secrets/arr.yaml" = userKeys ++ hostKeysOf [ "desktop" ];
     # Cloudflare's DNS token, for certificates (services/acme)
-    "secrets/acme.yaml" = userKeys ++ hostKeysOf [
-      "desktop"
-      "nas"
-    ];
+    "secrets/acme.yaml" =
+      userKeys
+      ++ hostKeysOf [
+        "desktop"
+        "nas"
+      ];
   };
 in
 {

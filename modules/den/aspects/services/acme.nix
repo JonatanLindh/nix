@@ -41,8 +41,7 @@
             # Find the zone through Cloudflare, not the host's resolver
             # (Tailscale's MagicDNS, the LAN's)
             dnsResolver = "1.1.1.1:53";
-            credentialFiles.CLOUDFLARE_DNS_API_TOKEN_FILE =
-              config.sops.secrets.cloudflare-dns-token.path;
+            credentialFiles.CLOUDFLARE_DNS_API_TOKEN_FILE = config.sops.secrets.cloudflare-dns-token.path;
           };
         };
 

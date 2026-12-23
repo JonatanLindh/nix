@@ -22,7 +22,12 @@
     nixos.security.pam.services.shell-lock = { };
 
     homeManager =
-      { self', pkgs, config, ... }:
+      {
+        self',
+        pkgs,
+        config,
+        ...
+      }:
       let
         shell = self'.packages.shell;
       in
