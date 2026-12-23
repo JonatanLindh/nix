@@ -18,28 +18,60 @@
 # Its certificate and the redirect to HTTPS are this aspect's defaults for
 # every virtual host; without this aspect, the declaration does nothing.
 # A name nothing declares gets its connection closed.
-{ __findFile, domain, ... }:
+#
+# A service `shared` (schema.nix) gives to this host also answers at
+# <service>.<domain> (jellyfin.lindh.dev), whose CNAME at Cloudflare points
+# at <host>.<domain>.
+{
+  __findFile,
+  domain,
+  shared,
+  ...
+}:
 {
   den.aspects.services.proxy = {
     includes = [ <services/acme> ];
 
     nixos =
-      { host, lib, ... }:
+      {
+        config,
+        host,
+        lib,
+        ...
+      }:
       let
         cert = "${host.name}.${domain}";
+        suffix = ".${host.name}.${domain}";
+        # This host's shared services
+        mine = lib.attrNames (lib.filterAttrs (_: h: h == host.name) shared);
       in
       {
-        # Defaults for every virtual host: the wildcard certificate, HTTPS only
+        # Defaults for every virtual host: the wildcard certificate, HTTPS
+        # only, and its shared name if it has one
         options.services.nginx.virtualHosts = lib.mkOption {
           type = lib.types.attrsOf (
-            lib.types.submodule {
-              useACMEHost = lib.mkDefault cert;
-              forceSSL = lib.mkDefault true;
-            }
+            lib.types.submodule (
+              { name, ... }:
+              let
+                service = lib.removeSuffix suffix name;
+              in
+              {
+                useACMEHost = lib.mkDefault cert;
+                forceSSL = lib.mkDefault true;
+                serverAliases = lib.optional (
+                  lib.hasSuffix suffix name && lib.elem service mine
+                ) "${service}.${domain}";
+              }
+            )
           );
         };
 
         config = {
+          assertions = map (service: {
+            assertion = config.services.nginx.virtualHosts ? "${service}${suffix}";
+            message = "schema.nix shares ${service} from ${host.name}, which has no ${service}${suffix} to serve it";
+          }) mine;
+
           services.nginx = {
             enable = true;
             recommendedProxySettings = true;

@@ -566,6 +566,10 @@ in
                     done
 
                     ln -sf ${wiring} main.tf.json
+                    # The providers are pinned here (packages/arr-tofu); the lock
+                    # file's checksums would only refuse them once a nixpkgs
+                    # update rebuilds them
+                    rm -f .terraform.lock.hcl
                     tofu init -input=false -no-color
                     ${adopt "sonarr" "shows"}
                     ${adopt "radarr" "movies"}

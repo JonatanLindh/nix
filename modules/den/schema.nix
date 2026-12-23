@@ -35,8 +35,20 @@
 
   # My domain, for aspects to take as an argument (`{ domain, ... }:`). Its
   # registrar and DNS are Cloudflare; hosts get certificates for
-  # <host>.<domain> and *.<host>.<domain> (services/acme.nix).
+  # <host>.<domain>, *.<host>.<domain> and *.<domain> (services/acme.nix).
   _module.args.domain = "lindh.dev";
+
+  # Services at <service>.<domain>, by the host that serves them
+  # (services/proxy), for what other devices keep: apps that store a server's
+  # address follow a service to another host. Each has a CNAME at Cloudflare
+  # to <host>.<domain>; to move one, change its host here and its CNAME there
+  # (and copy its /var/lib/<service>, with it stopped on both).
+  _module.args.shared = {
+    jellyfin = "desktop";
+    audiobookshelf = "desktop";
+    seerr = "desktop";
+    readmeabook = "desktop";
+  };
 
   den.schema.host =
     { config, lib, ... }:
