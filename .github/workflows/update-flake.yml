@@ -46,10 +46,6 @@ jobs:
       - uses: cachix/install-nix-action@v31
         with:
           github_access_token: ${{ github.token }}
-          # Hyprland for the config check in eval-hosts.sh, instead of building it
-          extra_nix_config: |
-            extra-substituters = https://hyprland.cachix.org
-            extra-trusted-public-keys = hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc=
 
       - name: Versions before
         run: nix eval --json .#nixosConfigurations --apply "$VERSIONS_EXPR" > "$RUNNER_TEMP/before.json" || echo '{}' > "$RUNNER_TEMP/before.json"
@@ -161,13 +157,12 @@ jobs:
               usual cause is an option or package that was renamed, moved or
               removed upstream; find the replacement in the nixpkgs or
               home-manager source under /nix/store and use it.
-            - Hyprland follows its master branch, so its Lua config API can
-              change. The config lives in modules/den/aspects/graphical/hyprland/
+            - Hyprland is nixpkgs' release, and a new release can change its
+              Lua config API. The config lives in modules/den/aspects/graphical/hyprland/
               (lua/*.lua and the .nix files). The check's output names the new
               Hyprland's API stubs (share/hypr/stubs) and example config
               (share/hypr/hyprland.lua); read those for the replacement. The
-              Hyprland source is the `hyprland` flake input: `nix eval --raw
-              --impure --expr '(builtins.getFlake (toString ./.)).inputs.hyprland.outPath'`.
+              Hyprland source is nixpkgs' `hyprland.src`.
               The check only proves the config loads; keybind callbacks and
               dispatchers run later, so check the names you use against the
               stubs as well.

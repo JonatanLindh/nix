@@ -1,20 +1,16 @@
 # Hyprland: the compositor, portals and lock screen on the system, and my
 # config for it (lua/, and hypridle/hyprlock/hyprpaper/hyprlauncher.nix next
-# to this file). Both sides use the hyprland input's package.
+# to this file). Both sides use nixpkgs' Hyprland release.
 {
-  # Not following our nixpkgs: the Hyprland cachix builds against Hyprland's
-  # own, so following ours would build Hyprland and its libraries locally.
-  flake-file.inputs.hyprland.url = "github:hyprwm/hyprland";
-
   den.aspects.graphical.hyprland = {
     nixos =
-      { pkgs, inputs', ... }:
+      { pkgs, ... }:
       {
         programs.hyprland = {
           enable = true;
           withUWSM = true;
-          package = inputs'.hyprland.packages.hyprland;
-          portalPackage = inputs'.hyprland.packages.xdg-desktop-portal-hyprland;
+          package = pkgs.hyprland;
+          portalPackage = pkgs.xdg-desktop-portal-hyprland;
         };
 
         xdg.portal = {
@@ -37,12 +33,12 @@
 
         environment.systemPackages = [
           pkgs.brightnessctl
-          inputs'.hyprland.packages.hyprland
+          pkgs.hyprland
         ];
       };
 
     homeManager =
-      { pkgs, inputs', ... }:
+      { pkgs, ... }:
       {
         home.packages = with pkgs; [
           hyprpicker
@@ -53,7 +49,7 @@
 
         wayland.windowManager.hyprland = {
           enable = true;
-          package = inputs'.hyprland.packages.hyprland;
+          package = pkgs.hyprland;
           # The portal comes from the NixOS module.
           portalPackage = null;
           # UWSM manages the session and graphical-session.target
