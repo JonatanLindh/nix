@@ -8,6 +8,7 @@
       <applications/dev/nix>
       <applications/dev/typst>
       <applications/dev/ai>
+      <applications/dev/tangled>
       <applications/editors/zed>
       <applications/editors/vscode>
     ];
