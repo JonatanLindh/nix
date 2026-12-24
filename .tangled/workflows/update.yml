@@ -1,0 +1,51 @@
+# The weekly flake update (.github/scripts/update.sh): updates flake.lock,
+# has Claude fix what broke and act on ##CHECK markers that became true, then
+# pushes update-flake-lock and opens or updates its pull request as
+# bot.lindh.dev.
+#
+# Secrets: BOT_HANDLE and BOT_APP_PASSWORD (the bot pushes over HTTPS with
+# its login), CLAUDE_CODE_OAUTH_TOKEN and GH_TOKEN (read-only GitHub token,
+# for flake inputs and the check recipes); BOT_SSH_KEY only to push over SSH
+# instead. Claude never sees the bot's credentials or the GitHub token; see
+# update.sh.
+when:
+  - event: schedule
+    schedule:
+      - cron: "0 4 * * 1" # Mondays 04:00 UTC
+  - event: manual
+
+engine: microvm
+image: nixos
+
+dependencies: [git, openssh, jq, gh, just, python3, zstd]
+
+environment:
+  # Nix's cache in the checkout, so `cache:` can keep it. Untracked, so not
+  # part of the flake
+  XDG_CACHE_HOME: /workspace/repo/.cache
+  GIT_AUTHOR_NAME: bot.lindh.dev
+  GIT_AUTHOR_EMAIL: bot@lindh.dev
+  GIT_COMMITTER_NAME: bot.lindh.dev
+  GIT_COMMITTER_EMAIL: bot@lindh.dev
+
+cache:
+  - key: nix-inputs
+    hash: [flake.lock]
+    fallback: true
+    paths: [.cache/nix]
+
+steps:
+  # Steps share the VM, so the user's nix.conf carries over to the next
+  - name: Configure Nix
+    command: |
+      mkdir -p ~/.config/nix
+      {
+        echo "experimental-features = nix-command flakes"
+        if [ -n "${GH_TOKEN:-}" ]; then
+          echo "access-tokens = github.com=$GH_TOKEN"
+        fi
+      } > ~/.config/nix/nix.conf
+      nix --version
+
+  - name: Update
+    command: .github/scripts/update.sh
