@@ -58,6 +58,15 @@
           };
         };
 
+        # upower's default critical-battery action, HybridSleep, wedges the dGPU:
+        # the driver's kernel suspend notifier fails on the thaw after the image
+        # is written, and every later suspend fails until a reboot (lid closed,
+        # fans and screen on). Plain hibernate powers off instead of thawing.
+        ##CHECK: github_release_newer(NVIDIA/open-gpu-kernel-modules, 620.85.02)
+        ## Report only, change nothing: a new driver may fix it; test hybrid
+        ## sleep (systemctl hybrid-sleep) on the xps before removing this.
+        services.upower.criticalPowerAction = "Hibernate";
+
         hardware.graphics.extraPackages = [ pkgs.intel-media-driver ];
 
         services.resolved.enable = true;
