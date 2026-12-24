@@ -21,6 +21,7 @@ pub mod hyprland;
 pub mod icons;
 pub mod ipc;
 pub mod kdeconnect;
+pub mod lan_expose;
 pub mod launcher;
 pub mod media;
 pub mod network;

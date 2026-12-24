@@ -18,8 +18,92 @@
     };
 
   den.aspects.graphical.shell = {
-    # The lock screen checks the password with PAM, as this service.
-    nixos.security.pam.services.shell-lock = { };
+    nixos =
+      {
+        host,
+        pkgs,
+        config,
+        ...
+      }:
+      let
+        # `lan-expose <open|close|run> <lan port>:<host>:<port>`, for the unit below: opens the
+        # LAN port in the firewall (a rule tagged with the instance, so closing never touches
+        # anyone else's), or forwards it to host:port.
+        lanExpose = pkgs.writeShellApplication {
+          name = "lan-expose";
+          runtimeInputs = [
+            config.networking.firewall.package
+            pkgs.socat
+          ];
+          text = ''
+            IFS=: read -r lan host port <<<"$2"
+            number='^[0-9]{1,5}$'
+            if ! [[ $lan =~ $number && $port =~ $number && $host =~ ^[A-Za-z0-9.][A-Za-z0-9.-]*$ ]] \
+              || ((lan < 1 || lan > 65535 || port < 1 || port > 65535)); then
+              echo "lan-expose: expected <lan port>:<host>:<port>, got '$2'" >&2
+              exit 2
+            fi
+            rule=(nixos-fw -p tcp --dport "$lan" -m comment --comment "lan-expose $2" -j nixos-fw-accept)
+            case $1 in
+              open) iptables -w -C "''${rule[@]}" 2>/dev/null || iptables -w -I "''${rule[@]}" ;;
+              close) while iptables -w -D "''${rule[@]}" 2>/dev/null; do :; done ;;
+              run) exec socat TCP4-LISTEN:"$lan",fork,reuseaddr TCP:"$host":"$port" ;;
+              *) exit 2 ;;
+            esac
+          '';
+        };
+      in
+      {
+        # The lock screen checks the password with PAM, as this service.
+        security.pam.services.shell-lock = { };
+
+        # The network panel's "Exposed to LAN" (services/lan_expose.rs): each forward is an
+        # instance, lan-expose@<lan port>:<host>:<port>, e.g. a Tailscale device's Jellyfin
+        # as lan-expose@8096:100.110.60.46:8096. Started only by hand, so gone after a reboot.
+        # A firewall reload (a switch) rebuilds nixos-fw without the rule, so it's put back.
+        systemd.services."lan-expose@" = {
+          description = "Forward LAN port to %i";
+          after = [
+            "network.target"
+            "firewall.service"
+          ];
+          partOf = [ "firewall.service" ];
+          unitConfig.ReloadPropagatedFrom = "firewall.service";
+          serviceConfig = {
+            ExecStartPre = "+${lanExpose}/bin/lan-expose open %i";
+            ExecStart = "${lanExpose}/bin/lan-expose run %i";
+            ExecReload = "+${lanExpose}/bin/lan-expose open %i";
+            ExecStopPost = "+${lanExpose}/bin/lan-expose close %i";
+            # socat exits 128+SIGTERM when stopped; that's a clean stop, not a failure.
+            SuccessExitStatus = [ 143 ];
+            DynamicUser = true;
+            AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
+            CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            RestrictAddressFamilies = [
+              "AF_INET"
+              "AF_INET6"
+              "AF_UNIX"
+            ];
+          };
+        };
+
+        # The owner may start and stop those (and forget failed ones) without a password, and
+        # no other unit.
+        security.polkit.extraConfig = ''
+          polkit.addRule(function (action, subject) {
+            if (action.id == "org.freedesktop.systemd1.manage-units" &&
+                subject.user == "${host.owner}" &&
+                /^lan-expose@[^/]+\.service$/.test(action.lookup("unit") || "") &&
+                ["start", "stop", "restart", "reset-failed"].indexOf(action.lookup("verb")) >= 0) {
+              return polkit.Result.YES;
+            }
+          });
+        '';
+      };
 
     homeManager =
       {

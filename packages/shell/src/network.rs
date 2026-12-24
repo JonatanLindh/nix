@@ -1,11 +1,12 @@
 //! The network panel, opened from the bar's network icon: wired links, the Wi-Fi network in
-//! use, the others in range (a new secured one asks for its password in place), and Tailscale's
-//! switch.
+//! use, the others in range (a new secured one asks for its password in place), Tailscale's
+//! switch, and ports exposed to the LAN (forwarded to a Tailscale device, say).
 
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text, text_input};
+use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::icons::icon;
 use crate::panel::{self, Host, Kind, Panel, Side};
+use crate::services::lan_expose::{self, Forward};
 use crate::services::network::{self, Network, Wired};
 use crate::services::tailscale;
 use crate::theme::{self, P};
@@ -24,6 +25,20 @@ pub struct NetworkPanel {
     /// A rescan was asked for and is (probably) still running: NetworkManager doesn't say when
     /// one ends, so it counts as running for [`SCAN_TIME`].
     scanning: bool,
+    /// Ports forwarded to the LAN.
+    pub forwards: Vec<Forward>,
+    expose: ExposeForm,
+}
+
+/// A new forward to the LAN: the device picked (its Tailscale address), its port (or
+/// `host:port` for anything else), and the port on the LAN (the same if empty).
+#[derive(Default)]
+struct ExposeForm {
+    open: bool,
+    device: Option<String>,
+    port: TextEdit,
+    lan_port: TextEdit,
+    error: Option<String>,
 }
 
 /// About how long NetworkManager takes to scan.
@@ -40,7 +55,66 @@ impl NetworkPanel {
             connecting: None,
             failed: None,
             scanning: false,
+            forwards: Vec::new(),
+            expose: ExposeForm::default(),
         }
+    }
+
+    fn set_exposing(&mut self, open: bool, tx: &mut Tx) {
+        self.expose = ExposeForm { open, ..ExposeForm::default() };
+        if open {
+            tx.focus_when_shown("expose-port", false);
+        }
+    }
+
+    /// The forward the form describes, or why there isn't one.
+    fn new_forward(&self) -> Result<Forward, &'static str> {
+        let port = self.expose.port.text.trim();
+        let (host, target_port) = if port.contains(':') {
+            lan_expose::parse_target(port).ok_or("Not a host:port")?
+        } else {
+            let device = self.expose.device.clone().ok_or("Pick a device, or type host:port")?;
+            (device, port.parse().ok().filter(|&p| p > 0).ok_or("Not a port")?)
+        };
+        let lan_port = match self.expose.lan_port.text.trim() {
+            "" => target_port,
+            p => p.parse().ok().filter(|&p| p > 0).ok_or("Not a LAN port")?,
+        };
+        if self.forwards.iter().any(|f| f.port == lan_port) {
+            return Err("That LAN port is already exposed");
+        }
+        Ok(Forward::new(lan_port, host, target_port))
+    }
+
+    fn expose(&mut self) {
+        let forward = match self.new_forward() {
+            Ok(f) => f,
+            Err(e) => {
+                self.expose.error = Some(e.into());
+                return;
+            }
+        };
+        self.expose = ExposeForm::default();
+        // Shown straight away, as starting; the list from systemd replaces it.
+        self.forwards.push(forward.clone());
+        self.forwards.sort_by_key(|f| f.port);
+        self.run(lan_expose::start(forward));
+    }
+
+    fn unexpose(&mut self, forward: Forward) {
+        if let Some(f) = self.forwards.iter_mut().find(|f| f.port == forward.port) {
+            f.status = lan_expose::Status::Stopping;
+        }
+        self.run(lan_expose::stop(forward));
+    }
+
+    /// Runs a start or stop; a failure shows under the section's heading.
+    fn run(&mut self, job: impl Future<Output = Result<(), String>> + Send + 'static) {
+        let Some(me) = self.host.me.clone() else { return };
+        crate::runtime::detach(async move {
+            let result = job.await;
+            me.update(move |s, _| s.expose.error = result.err());
+        });
     }
 
     /// Asks NetworkManager to scan `interface` again, and shows that it's scanning.
@@ -122,18 +196,24 @@ impl Panel for NetworkPanel {
         if let Some(wifi) = self.net.as_ref().and_then(|n| n.wifi.as_ref()).filter(|w| w.enabled) {
             crate::runtime::detach(network::rescan(wifi.interface.clone()));
         }
+        lan_expose::refresh();
     }
 
     fn reset(&mut self) {
         self.asking = None;
         self.password = TextEdit::new("").secure();
         self.failed = None;
+        self.expose = ExposeForm::default();
     }
 
     fn key(&mut self, key: &KeyEvent, _: &mut Tx) -> bool {
         // Escape in the password field closes the field, not the panel.
         if key.key == Key::Escape && self.asking.is_some() {
             self.asking = None;
+            return true;
+        }
+        if key.key == Key::Escape && self.expose.open {
+            self.expose.open = false;
             return true;
         }
         false
@@ -193,7 +273,138 @@ fn body(s: &NetworkPanel, net: &network::State) -> El {
     if s.tailscale.available {
         body = body.child(tailscale_tile(&s.tailscale));
     }
+    if s.tailscale.up() || !s.forwards.is_empty() {
+        body = body.child(exposed(s, net));
+    }
     body
+}
+
+/// Ports forwarded to the LAN, and the form for a new one.
+fn exposed(s: &NetworkPanel, net: &network::State) -> El {
+    let open = s.expose.open;
+    let mut section = col().key("exposed").w_full().gap(6.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .child(row().grow(1.0).child(ui::section("Exposed to LAN")))
+            .child(
+                ui::button("expose", if open { P.fill_active } else { P.fill })
+                    .h(24.0)
+                    .radius(12.0)
+                    .px(12.0)
+                    .child(ui::small(if open { "Cancel" } else { "+ Expose" }, P.text))
+                    .on_press(move |s: &mut NetworkPanel, tx: &mut Tx| s.set_exposing(!open, tx)),
+            ),
+    );
+    if let Some(error) = &s.expose.error {
+        section = section.child(row().px(10.0).child(ui::small(error.clone(), P.warn_text).wrap()));
+    }
+    // Where the LAN reaches this machine.
+    let lan_ip = net.wired.iter().find(|w| w.connected).and_then(|w| w.ip.clone()).or_else(|| net.wifi.as_ref().and_then(|w| w.ip.clone()));
+    if !s.forwards.is_empty() {
+        section = section.child(col().w_full().gap(2.0).children(s.forwards.iter().map(|f| forward_row(s, f, lan_ip.as_deref()))));
+    } else if !open {
+        section = section.child(row().pl(10.0).child(ui::small("Nothing exposed", P.text_faint)));
+    }
+    if open {
+        section = section.child(expose_form(s));
+    }
+    section
+}
+
+/// A forward: where the LAN reaches it, where it goes (by device name where it's one), and
+/// a cross that stops it.
+fn forward_row(s: &NetworkPanel, f: &Forward, lan_ip: Option<&str>) -> El {
+    let target = s.tailscale.peers.iter().find(|p| p.node.ip == f.host).map_or(f.host.as_str(), |p| p.node.name.as_str());
+    let words = row()
+        .child(ui::mono(format!("{}:{} ", lan_ip.unwrap_or(""), f.port)).color(P.text))
+        .child(ui::mono("→ ").color(P.text.alpha(0.5)))
+        .child(ui::mono(format!("{target}:{}", f.target_port)).color(P.text));
+    let note = match f.status {
+        lan_expose::Status::Running => None,
+        lan_expose::Status::Starting => Some(("Starting…", P.text_dim)),
+        lan_expose::Status::Stopping => Some(("Stopping…", P.text_dim)),
+        lan_expose::Status::Failed => Some(("Failed", P.warn_text)),
+    };
+    let remove = f.clone();
+    row()
+        .key(format!("forward-{}", f.port))
+        .w_full()
+        .h(36.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(el().size(8.0, 8.0).radius(4.0).fill(if f.status == lan_expose::Status::Running { P.online } else { P.text.alpha(0.3) }))
+        .child(row().grow(1.0).shrink().clip_rounded(0.0).child(words))
+        .children(note.map(|(note, color)| text(note).font(theme::TINY).color(color)))
+        .child(
+            ui::button(format!("unexpose-{}", f.port), Color::TRANSPARENT)
+                .size(24.0, 24.0)
+                .px(0.0)
+                .radius(12.0)
+                .center()
+                .child(icon("close", 12.0).color(P.text))
+                .on_press(move |s: &mut NetworkPanel| s.unexpose(remove.clone())),
+        )
+}
+
+/// The device (online Tailscale ones, as chips), its port, and the port on the LAN.
+fn expose_form(s: &NetworkPanel) -> El {
+    let field = |name: &'static str, control: El| {
+        row().w_full().center_y().gap(12.0).child(el().w(36.0).child(ui::small(name, P.text_dim))).child(row().grow(1.0).shrink().child(control))
+    };
+    let input = |edit: &TextEdit, key: &'static str, placeholder: &'static str, field: fn(&mut NetworkPanel) -> &mut TextEdit| {
+        text_input(edit, theme::BODY)
+            .key(key)
+            .label(placeholder)
+            .single_line()
+            .grow(1.0)
+            .h(32.0)
+            .px(10.0)
+            .py(((32.0 - theme::BODY.line_px()) / 2.0).max(0.0))
+            .radius(9.0)
+            .fill(P.fill)
+            .color(P.text)
+            .placeholder(placeholder, P.text_faint)
+            .on_edit(field)
+            .on_submit(|s: &mut NetworkPanel, _: &mut Tx| s.expose())
+    };
+    let devices = row().key("expose-devices").grow(1.0).flex_wrap().gap(6.0).children(s.tailscale.peers.iter().filter(|p| p.online).map(|p| {
+        let picked = s.expose.device.as_deref() == Some(p.node.ip.as_str());
+        let ip = p.node.ip.clone();
+        ui::button(format!("expose-device-{}", p.node.ip), if picked { P.white.alpha(0.32) } else { P.white.alpha(0.1) })
+            .h(24.0)
+            .radius(12.0)
+            .px(10.0)
+            .child(ui::small(p.node.name.clone(), P.text))
+            .on_press(move |s: &mut NetworkPanel| {
+                s.expose.device = (s.expose.device.as_deref() != Some(ip.as_str())).then(|| ip.clone());
+            })
+    }));
+    ui::tile()
+        .key("expose-form")
+        .gap(8.0)
+        .transition(rune::Transition::offset(0.0, -4.0).combined(rune::Transition::opacity()))
+        .child(field("To", devices))
+        .child(field("Port", input(&s.expose.port, "expose-port", "8096, or host:port", |s| &mut s.expose.port)))
+        .child(field(
+            "LAN",
+            row()
+                .grow(1.0)
+                .gap(8.0)
+                .child(input(&s.expose.lan_port, "expose-lan-port", "same port", |s| &mut s.expose.lan_port))
+                .child(
+                    ui::button("expose-add", P.accent)
+                        .h(32.0)
+                        .radius(16.0)
+                        .px(12.0)
+                        .gap(6.0)
+                        .hover_fill(P.accent.alpha(0.85))
+                        .child(icon("check", 13.0).color(P.ink))
+                        .child(ui::small("Expose", P.ink))
+                        .on_press(|s: &mut NetworkPanel| s.expose()),
+                ),
+        ))
 }
 
 /// Tailscale's switch and state.

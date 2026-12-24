@@ -130,6 +130,9 @@ fn main() {
             screens::set("network", |s| &s.bar, move |b: &mut Bar| b.network = Some(state.clone()));
             screens::set("network", |s| &s.panels.network, move |p: &mut NetworkPanel| p.net = Some(for_panels.clone()));
         });
+        runtime::forward(services::lan_expose::watch(), |forwards| {
+            screens::set("lan-expose", |s| &s.panels.network, move |p: &mut NetworkPanel| p.forwards = forwards.clone());
+        });
         runtime::forward(services::bluetooth::watch(), |state| {
             let for_panels = state.clone();
             screens::set("bluetooth", |s| &s.bar, move |b: &mut Bar| b.bluetooth = state.clone());
@@ -381,6 +384,11 @@ fn network_preview() -> WindowSpec<NetworkPanel> {
             }),
         });
         p.tailscale.available = true;
+        p.tailscale.backend = "Running".into();
+        p.forwards = vec![services::lan_expose::Forward {
+            status: services::lan_expose::Status::Running,
+            ..services::lan_expose::Forward::new(8096, "100.110.60.46", 8096)
+        }];
         opened(p)
     }, network::view)
 }
