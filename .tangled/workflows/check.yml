@@ -10,6 +10,21 @@ when:
 engine: microvm
 image: nixos
 
+# Saving the cache below needs zstd
+dependencies: [zstd]
+
+environment:
+  # Nix's cache (fetched flake inputs, git and tarball caches) in the
+  # checkout, so `cache:` can keep it. Untracked, so not part of the flake
+  XDG_CACHE_HOME: /workspace/repo/.cache
+
+# Flake inputs between runs, so each run doesn't download them all again
+cache:
+  - key: nix-inputs
+    hash: [flake.lock]
+    fallback: true
+    paths: [.cache/nix]
+
 steps:
   # Steps share the VM, so the user's nix.conf carries over to the next
   - name: Configure Nix
@@ -22,6 +37,7 @@ steps:
         fi
       } > ~/.config/nix/nix.conf
       nix --version
+      echo "restored Nix cache: $(du -sh "$XDG_CACHE_HOME/nix" 2>/dev/null | cut -f1 || echo none)"
 
   # Evaluation warnings don't fail the run; they are listed at the end
   - name: nix flake check
