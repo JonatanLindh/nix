@@ -192,6 +192,10 @@ def tracked_files() -> list[str]:
             continue
         if r.returncode == 0:
             return r.stdout.splitlines()
+    # Not a repository: the flake's source in the store (the markers flake
+    # check), which holds only tracked files
+    if not (ROOT / ".git").exists() and not (ROOT / ".jj").exists():
+        return sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.is_file())
     sys.exit("checks: can't list files with jj or git")
 
 

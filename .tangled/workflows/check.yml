@@ -1,0 +1,34 @@
+# `nix flake check` on every push: evaluates every host and builds the flake
+# checks (modules/flake-parts/checks.nix lists them). Uses no secrets except
+# an optional GH_TOKEN (a read-only GitHub token, set in the repo's pipeline
+# secrets) so fetching flake inputs from GitHub isn't rate limited.
+when:
+  - event: push
+    branch: ["**"]
+  - event: manual
+
+engine: microvm
+image: nixos
+
+steps:
+  # Steps share the VM, so the user's nix.conf carries over to the next
+  - name: Configure Nix
+    command: |
+      mkdir -p ~/.config/nix
+      {
+        echo "experimental-features = nix-command flakes"
+        if [ -n "${GH_TOKEN:-}" ]; then
+          echo "access-tokens = github.com=$GH_TOKEN"
+        fi
+      } > ~/.config/nix/nix.conf
+      nix --version
+
+  # Evaluation warnings don't fail the run; they are listed at the end
+  - name: nix flake check
+    command: |
+      nix flake check -L 2>&1 | tee "$HOME/check.log"
+      status=${PIPESTATUS[0]}
+      if grep -E '^(evaluation warning|trace: (evaluation )?warning):' "$HOME/check.log"; then
+        echo "Evaluation warnings found (above)"
+      fi
+      exit "$status"

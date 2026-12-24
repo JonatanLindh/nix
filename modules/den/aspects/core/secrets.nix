@@ -9,6 +9,7 @@
 {
   inputs,
   lib,
+  self,
   sshKeys,
   ...
 }:
@@ -32,8 +33,8 @@ let
   };
 in
 {
-  # .#sops.recipients for check-sops.sh, .#sops.config is .sops.yaml. JSON is
-  # valid YAML, so the file is JSON under a comment.
+  # .sops.yaml is .#sops.config. JSON is valid YAML, so the file is JSON
+  # under a comment.
   flake.sops = {
     inherit recipients;
     config = ''
@@ -46,6 +47,35 @@ in
       }}
     '';
   };
+
+  # `nix flake check` (or check-sops.sh): .sops.yaml is current and every
+  # file is encrypted to exactly its recipients. Needs no key.
+  perSystem =
+    { pkgs, ... }:
+    {
+      checks.sops = pkgs.runCommand "check-sops" { } ''
+        status=0
+        if ! diff -q ${pkgs.writeText "sops.yaml" self.sops.config} ${self}/.sops.yaml >/dev/null; then
+          echo ".sops.yaml is out of date with the recipients in modules/den/aspects/core/secrets.nix: run \`just sops-config\`"
+          status=1
+        fi
+        ${lib.concatStrings (
+          lib.mapAttrsToList (file: keys: ''
+            if [ ! -e ${self}/${file} ]; then
+              echo "${file} has recipients but is missing"
+              status=1
+            elif [ "$(sed -nE 's/^ *recipient: (.*)$/\1/p' ${self}/${file} | LC_ALL=C sort | paste -sd ' ')" \
+              != ${lib.escapeShellArg (toString (builtins.sort builtins.lessThan keys))} ]; then
+              echo "${file} is not encrypted to its recipients: run \`sops updatekeys ${file}\`"
+              status=1
+            fi
+          '') recipients
+        )}
+        [ "$status" -eq 0 ] || exit 1
+        echo "sops: .sops.yaml and secrets/ match their recipients"
+        touch $out
+      '';
+    };
 
   flake-file.inputs.sops-nix = {
     url = "github:Mic92/sops-nix";

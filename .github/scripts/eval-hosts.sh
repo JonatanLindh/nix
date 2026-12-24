@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Evaluate every host's system derivation without building it, then check
 # the generated Hyprland config of each host that has one with its Hyprland
-# (verify-hyprland.sh; this builds only the config files and fetches Hyprland).
+# (verify-hyprland.sh: the flake check hyprland-<host>, which builds only the
+# config files and fetches Hyprland).
 # Writes the output per host to eval-<host>.log and fails if any host fails.
 # Evaluation warnings do not fail the script; they are reported as the
-# `warnings` step output when run in GitHub Actions.
+# `warnings` step output when run in GitHub Actions. In any CI (CI=true, as
+# GitHub Actions and Tangled set it) every host's log is printed.
 #
 # Locally, a passing result is remembered per working-copy tree in
 # .eval-checked (gitignored), so the same contents are not evaluated twice.
@@ -12,7 +14,8 @@
 set -uo pipefail
 
 status=0
-ci=${GITHUB_ACTIONS:-}
+ci=${CI:-}
+gha=${GITHUB_ACTIONS:-}
 cache=.eval-checked
 force=false
 [ "${1:-}" = --force ] && force=true
@@ -34,19 +37,37 @@ if ! hosts=$(nix eval --raw .#nixosConfigurations --apply 'c: toString (builtins
   exit 1
 fi
 
+# Locally quiet; in CI streamed with timings, since fetching Hyprland and
+# building the config can take a while
+verify_hyprland() {
+  if [ -z "$ci" ]; then
+    .github/scripts/verify-hyprland.sh "$1" >"hyprland-$1.log" 2>&1
+    return
+  fi
+  echo "$1: checking the Hyprland config (${SECONDS}s in)"
+  .github/scripts/verify-hyprland.sh "$1" 2>&1 | tee "hyprland-$1.log"
+  local s=${PIPESTATUS[0]}
+  echo "$1: Hyprland check done (${SECONDS}s in)"
+  return "$s"
+}
+
 for host in $hosts; do
-  [ -n "$ci" ] && echo "::group::Evaluate $host"
+  [ -n "$gha" ] && echo "::group::Evaluate $host"
   if nix eval --raw ".#nixosConfigurations.$host.config.system.build.toplevel.drvPath" \
     >"eval-$host.log" 2>&1; then
-    echo "$host: ok"
+    echo "$host: ok${ci:+ (${SECONDS}s in)}"
     # Locally the log is only interesting when something is wrong
     [ -n "$ci" ] && cat "eval-$host.log" && echo
     if [ "$(nix eval ".#nixosConfigurations.$host.config.programs.hyprland.enable" 2>/dev/null)" = true ] &&
-      ! .github/scripts/verify-hyprland.sh "$host" >"hyprland-$host.log" 2>&1; then
+      ! verify_hyprland "$host"; then
       echo "$host: Hyprland config FAILED"
       status=1
       # Into the eval log too, which is what gets handed on to fix things
-      tee -a "eval-$host.log" <"hyprland-$host.log"
+      if [ -n "$ci" ]; then
+        cat "hyprland-$host.log" >>"eval-$host.log"
+      else
+        tee -a "eval-$host.log" <"hyprland-$host.log"
+      fi
       echo
     fi
   else
@@ -55,7 +76,7 @@ for host in $hosts; do
     cat "eval-$host.log"
     echo
   fi
-  [ -n "$ci" ] && echo "::endgroup::"
+  [ -n "$gha" ] && echo "::endgroup::"
 done
 
 warnings=false
