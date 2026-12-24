@@ -12,7 +12,6 @@
 #
 # Environment (all optional):
 #   BRANCH BASE              update branch and its target (update-flake-lock, main)
-#   TANGLED_REPO             lindh.dev/nix
 #   PUSH_URL                 where BOT_SSH_KEY pushes (git@tangled.org:lindh.dev/nix)
 #   CLAUDE_CODE_OAUTH_TOKEN  enables the Claude steps in CI
 #   GH_TOKEN                 for the check recipes (gh api)

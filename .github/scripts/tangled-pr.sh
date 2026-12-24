@@ -5,14 +5,15 @@
 #
 # usage: tangled-pr.sh <branch> <base> <title> <body.md>
 #
-# Runs in a checkout of the repository (TANGLED_REPO, default lindh.dev/nix)
-# with the `tangled` CLI ($TANGLED, else on PATH) logged in.
+# Runs in a checkout of the repository, with the `tangled` CLI ($TANGLED,
+# else on PATH) logged in. The CLI finds the repository from the checkout's
+# remotes; no --repo, which would make it ignore the checked-out branch.
 set -uo pipefail
 
 branch=${1:?usage: tangled-pr.sh <branch> <base> <title> <body.md>}
 base=${2:?} title=${3:?} body=${4:?}
 tangled=${TANGLED:-tangled}
-t() { "$tangled" -R "${TANGLED_REPO:-lindh.dev/nix}" --no-pager --color never "$@"; }
+t() { "$tangled" --no-pager --color never "$@"; }
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
