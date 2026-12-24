@@ -21,8 +21,11 @@
 #                            the bot. Never in Claude's environment.
 #   BOT_SSH_KEY              push over SSH with this key instead
 #   DEADLINE                 seconds the whole run may take (840, under the
-#                            hosted spindle's 15 minutes); Claude gets what is
-#                            left after RESERVE (150) for the steps after it
+#                            hosted spindle's 15-minute workflow limit);
+#                            Claude gets what is left after RESERVE (150) for
+#                            the steps after it. Only that limit needs it: on
+#                            a spindle without one (nas), set it high in
+#                            .tangled/workflows/update.yml
 set -uo pipefail
 
 dry_run=false
@@ -91,21 +94,53 @@ if [ "$use_claude" = true ]; then
   elif command -v claude >/dev/null; then
     claude=(claude)
   else
-    claude=(env NIXPKGS_ALLOW_UNFREE=1 nix shell --impure --inputs-from . nixpkgs#claude-code -c claude)
+    # Fetched when first needed, in ensure_claude
+    claude=(nixpkgs#claude-code)
   fi
 fi
-# run_claude <prompt file> <allowed tools>: within the time left, and without
-# the bot's credentials or the GitHub token in its environment
+ensure_claude() {
+  [ "${claude[0]}" = nixpkgs#claude-code ] || return 0
+  # Unfree, so not in cache.nixos.org: the first run downloads and patches it
+  local out
+  out=$(NIXPKGS_ALLOW_UNFREE=1 nix build --impure --no-link --print-out-paths --inputs-from . nixpkgs#claude-code) || return 1
+  claude=("$out/bin/claude")
+}
+notes=()
+# run_claude <prompt file> <allowed tools> <what it does, for the PR body>:
+# within the time left, which the prompt is told, and without the bot's
+# credentials or the GitHub token in its environment. If the time runs out,
+# its changes are discarded rather than committed half done.
 run_claude() {
+  ensure_claude || {
+    notes+=("Claude could not be installed, so it did not $3.")
+    return 1
+  }
+  # Counted after the download above, so it doesn't eat into Claude's time
   local budget=$((DEADLINE - SECONDS - RESERVE))
   if [ "$budget" -lt 120 ]; then
     echo "only ${budget}s left: skipping Claude"
+    notes+=("There was no time left for Claude to $3.")
     return 1
   fi
   echo "Claude: $(basename "$1"), up to ${budget}s"
+  local prompt status
+  prompt="$(cat "$1")
+
+You have about $((budget / 60)) minutes for this; after that you are stopped
+and your changes are discarded. If you can't finish in time, stop early:
+undo what you can't complete, keep what works, and explain in your summary."
   env -u BOT_APP_PASSWORD -u BOT_SSH_KEY -u TANGLED_PASSWORD -u GH_TOKEN \
-    timeout --kill-after=15 "$budget" "${claude[@]}" -p "$(cat "$1")" \
+    timeout --kill-after=15 "$budget" "${claude[@]}" -p "$prompt" \
     --max-turns 60 --add-dir /nix/store --allowedTools "$2"
+  status=$?
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    echo "Claude ran out of time: discarding its changes"
+    # Tracked files back to HEAD and untracked ones removed; ignored files
+    # (eval logs, summaries, Nix's cache) stay
+    git checkout -q -- . && git clean -fdq
+    notes+=("Claude ran out of time trying to $3; its changes were discarded.")
+    return 1
+  fi
 }
 tools='Read,Edit,Write,Glob,Grep,Bash(.github/scripts/eval-hosts.sh:*),Bash(./.github/scripts/eval-hosts.sh:*),Bash(bash .github/scripts/eval-hosts.sh:*),Bash(nix eval:*),Bash(git diff:*),Bash(git status:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(ls:*)'
 
@@ -154,7 +189,7 @@ fixed=false resolved=false
 
 if { [ "$eval_status" -ne 0 ] || [ "$warnings" = true ]; } && [ ${#claude[@]} -gt 0 ]; then
   echo "== fix evaluation with Claude"
-  run_claude "$here/prompts/fix-eval.md" "$tools"
+  run_claude "$here/prompts/fix-eval.md" "$tools" "fix the evaluation"
   git checkout -q -- flake.lock flake.nix .github
   # Scratch files (eval-*.log, claude-*.md) are gitignored
   git add -A -- . ':!.github'
@@ -166,7 +201,8 @@ fi
 
 if [ "$todo" = true ] && [ ${#claude[@]} -gt 0 ]; then
   echo "== resolve true ##CHECK markers with Claude"
-  run_claude "$here/prompts/resolve-checks.md" "$tools,Bash(.github/scripts/checks.py --validate)"
+  run_claude "$here/prompts/resolve-checks.md" "$tools,Bash(.github/scripts/checks.py --validate)" \
+    "act on the true ##CHECK markers"
   git checkout -q -- flake.lock flake.nix .github
   # Regenerate flake.nix without inputs Claude removed, then drop their lock
   # entries; without --update-input this updates nothing
@@ -196,7 +232,7 @@ else
   intro="Automated weekly run. \`flake.lock\` is unchanged; this pull request is for \`##CHECK:\` markers that became true."
   title="Resolve passing ##CHECK markers"
 fi
-ok=$(INTRO=$intro EVAL=$eval WARNINGS=$warnings FIXED=$fixed RESOLVED=$resolved CHECKS=$checks \
+ok=$(INTRO=$intro NOTE="${notes[*]}" EVAL=$eval WARNINGS=$warnings FIXED=$fixed RESOLVED=$resolved CHECKS=$checks \
   BEFORE="$tmp/before.json" AFTER="$tmp/after.json" INPUTS="$tmp/update.log" \
   CHECKS_JSON="$tmp/checks.json" .github/scripts/pr-body.sh "$tmp/body.md" | sed -n 's/^ok=//p')
 # Tangled has no draft pull requests: say it in the title instead
@@ -216,7 +252,13 @@ if [ "$dry_run" = true ]; then
 else
   # The bot's session also pushes: `tangled auth setup-git` makes the CLI
   # git's credential helper, which gets a short-lived token per push
-  TANGLED=$(nix build --no-link --print-out-paths --inputs-from . tangled#cli)/bin/tangled || exit 1
+  ##CHECK: nixpkgs_locked(604155)
+  ## Use the locked nixpkgs' package: `--inputs-from . nixpkgs#tangled-cli`
+  ## instead of the nixpkgs commit pinned below.
+  # tangled#cli (the flake input) would be compiled here, too slow for the
+  # hosted spindle's time limit; this nixpkgs commit's build is cached
+  TANGLED=$(nix build --no-link --print-out-paths \
+    github:NixOS/nixpkgs/43d237b34cd19a93d9b9a92f83dfc63f76298cca#tangled-cli)/bin/tangled || exit 1
   export TANGLED PATH="${TANGLED%/*}:$PATH" # the credential helper runs `tangled`
   TANGLED_PASSWORD=${BOT_APP_PASSWORD:?BOT_APP_PASSWORD is needed to push} \
     "$TANGLED" auth login "${BOT_HANDLE:?BOT_HANDLE is needed to push}" || exit 1

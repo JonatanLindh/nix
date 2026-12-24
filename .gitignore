@@ -19,3 +19,6 @@ result-*
 
 # Python bytecode from .github/scripts tests
 __pycache__/
+
+# Nix's cache in CI (XDG_CACHE_HOME in .tangled/workflows)
+/.cache/
