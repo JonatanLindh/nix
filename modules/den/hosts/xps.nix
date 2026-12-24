@@ -20,6 +20,19 @@
       <hardware/laptop>
     ];
 
+    homeManager =
+      { config, lib, ... }:
+      {
+        # The shim's mpv (gpu-api=vulkan) creates a device on every Vulkan
+        # driver it sees; on the NVIDIA one that holds a runtime PM reference
+        # and keeps the dGPU out of D3cold for as long as the shim runs.
+        systemd.user.services.jellyfin-mpv-shim = lib.mkIf config.services.jellyfin-mpv-shim.enable {
+          Service.Environment = [
+            "VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/intel_icd.x86_64.json"
+          ];
+        };
+      };
+
     nixos =
       { pkgs, ... }:
       {
