@@ -119,6 +119,11 @@ nixpkgs_locked pr:
 nixpkgs_has attr:
     @ci/check-nixpkgs-has.py {{ quote(attr) }}
 
+# Check: cache.nixos.org has the locked nixpkgs' package at an attribute path (Hydra built it)
+[group('check')]
+nixpkgs_cached attr:
+    @ci/check-nixpkgs-cached.py {{ quote(attr) }}
+
 # Check: the linux-firmware in the locked nixpkgs ships a file (path under /lib/firmware)
 [group('check')]
 linux_firmware_has path:
