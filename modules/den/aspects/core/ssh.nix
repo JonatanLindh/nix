@@ -1,7 +1,13 @@
 # SSH between my machines: the server, known host keys, and client defaults.
 # A user can log in to a host from any machine where they have a key
 # (user.sshKey in hosts/<name>.nix).
-{ lib, sshKeys, ... }:
+{
+  lib,
+  sshKeys,
+  domain,
+  tailnet,
+  ...
+}:
 {
   den.aspects.core.ssh = {
     nixos =
@@ -31,22 +37,31 @@
         };
 
         # Trust my machines' host keys up front (no first-connection prompt), and
-        # notice when one changes
+        # notice when one changes. Under each name a host has: its own, its
+        # tailnet name (what Rex Rune and other tailnet tools connect to) and
+        # its name under my domain.
         programs.ssh.knownHosts =
           lib.listToAttrs (
             map (h: {
               inherit (h) name;
               value = {
-                hostNames = [ h.name ];
+                hostNames = [
+                  h.name
+                  "${h.name}.${tailnet}"
+                  "${h.name}.${domain}"
+                ];
                 publicKey = h.sshHostKey;
               };
             }) sshKeys.hosts
           )
           // {
-            # My router (not a host this flake builds), on Tailscale and the LAN
+            # My router (not a host this flake builds), on Tailscale (as
+            # openwrt) and the LAN
             router = {
               hostNames = [
                 "router"
+                "openwrt"
+                "openwrt.${tailnet}"
                 "100.68.100.80"
                 "192.168.1.1"
               ];

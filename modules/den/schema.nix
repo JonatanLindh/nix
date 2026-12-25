@@ -38,6 +38,10 @@
   # <host>.<domain>, *.<host>.<domain> and *.<domain> (services/acme.nix).
   _module.args.domain = "lindh.dev";
 
+  # My tailnet's MagicDNS name, for aspects to take as an argument
+  # (`{ tailnet, ... }:`): each device is also <name>.<tailnet>.
+  _module.args.tailnet = "at-mohs.ts.net";
+
   # Services at <service>.<domain>, by the host that serves them
   # (services/proxy), for what other devices keep: apps that store a server's
   # address follow a service to another host. Each has a CNAME at Cloudflare
