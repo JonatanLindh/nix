@@ -227,6 +227,20 @@ hl.gesture({
 
 -- Keybindings
 hl.bind("SUPER + Q", hl.dsp.exec_cmd(Launch "ghostty"))
+-- Rex: the window used last, or a new one if none is open (a plain launch always opens another)
+hl.bind("SUPER + R", function()
+    local last
+    for _, w in ipairs(hl.get_windows({ class = "dev.shuv.rex-rune" })) do
+        if last == nil or w.focus_history_id < last.focus_history_id then
+            last = w
+        end
+    end
+    if last ~= nil then
+        hl.dispatch(hl.dsp.focus({ window = last }))
+    else
+        hl.dispatch(hl.dsp.exec_cmd(Launch "rex-rune"))
+    end
+end)
 hl.bind("SUPER + C", hl.dsp.window.close())
 hl.bind("SUPER + E", hl.dsp.exec_cmd(Launch "dolphin"))
 hl.bind("SUPER + P", hl.dsp.window.float({ action = "toggle" }))
