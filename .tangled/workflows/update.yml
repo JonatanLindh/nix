@@ -1,4 +1,4 @@
-# The weekly flake update (.github/scripts/update.sh): updates flake.lock,
+# The weekly flake update (ci/update.sh): updates flake.lock,
 # has Claude fix what broke and act on ##CHECK markers that became true, then
 # pushes update-flake-lock and opens or updates its pull request as
 # bot.lindh.dev.
@@ -52,4 +52,4 @@ steps:
       nix --version
 
   - name: Update
-    command: .github/scripts/update.sh
+    command: ci/update.sh

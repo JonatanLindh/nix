@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for checks.py's parser and three-valued evaluator. No network.
 
-run: python3 -I .github/scripts/test_checks.py
+run: python3 -I ci/test_checks.py
 """
 
 import sys

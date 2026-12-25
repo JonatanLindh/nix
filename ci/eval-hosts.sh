@@ -39,11 +39,11 @@ fi
 # building the config can take a while
 verify_hyprland() {
   if [ -z "$ci" ]; then
-    .github/scripts/verify-hyprland.sh "$1" >"hyprland-$1.log" 2>&1
+    ci/verify-hyprland.sh "$1" >"hyprland-$1.log" 2>&1
     return
   fi
   echo "$1: checking the Hyprland config (${SECONDS}s in)"
-  .github/scripts/verify-hyprland.sh "$1" 2>&1 | tee "hyprland-$1.log"
+  ci/verify-hyprland.sh "$1" 2>&1 | tee "hyprland-$1.log"
   local s=${PIPESTATUS[0]}
   echo "$1: Hyprland check done (${SECONDS}s in)"
   return "$s"

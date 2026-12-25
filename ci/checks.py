@@ -44,7 +44,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 GROUP = "check"
 CALL_TIMEOUT = 120
 # Recipe output kept per call

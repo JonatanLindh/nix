@@ -64,11 +64,11 @@ if [ -z "${CI:-}" ]; then
     echo "outside CI only --dry-run is allowed (it works in a temporary clone)" >&2
     exit 2
   fi
-  git clone -q "$here/../.." "$tmp/repo" || exit 2
+  git clone -q "$here/.." "$tmp/repo" || exit 2
   echo "dry run in a clone of HEAD ($(git -C "$tmp/repo" rev-parse --short HEAD))"
   cd "$tmp/repo" || exit 2
 else
-  cd "$here/../.." || exit 2
+  cd "$here/.." || exit 2
 fi
 start=$(git rev-parse HEAD)
 # jq is used here and by pr-body.sh; CI has it, a desktop might not
@@ -78,7 +78,7 @@ fi
 # Commits by this script are never signed (no key in CI, and no prompt locally)
 commit() { git -c commit.gpgsign=false commit -q "$@"; }
 evaluate() {
-  .github/scripts/eval-hosts.sh
+  ci/eval-hosts.sh
   local s=$?
   warnings=false
   grep -qE '^(evaluation warning|trace: (evaluation )?warning):' eval-*.log 2>/dev/null && warnings=true
@@ -140,7 +140,7 @@ undo what you can't complete, keep what works, and explain in your summary."
     return 1
   fi
 }
-tools='Read,Edit,Write,Glob,Grep,Bash(.github/scripts/eval-hosts.sh:*),Bash(./.github/scripts/eval-hosts.sh:*),Bash(bash .github/scripts/eval-hosts.sh:*),Bash(nix eval:*),Bash(git diff:*),Bash(git status:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(ls:*)'
+tools='Read,Edit,Write,Glob,Grep,Bash(ci/eval-hosts.sh:*),Bash(./ci/eval-hosts.sh:*),Bash(bash ci/eval-hosts.sh:*),Bash(nix eval:*),Bash(git diff:*),Bash(git status:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(ls:*)'
 
 echo "== versions before"
 nix eval --json .#nixosConfigurations --apply "$VERSIONS_EXPR" >"$tmp/before.json" || echo '{}' >"$tmp/before.json"
@@ -154,14 +154,14 @@ nix run .#write-flake
 if git diff --quiet -- flake.lock flake.nix; then changed=false; else changed=true; fi
 # The input changes for the pull request, from the lock files rather than
 # the update's output (which has git's fetch progress in it)
-.github/scripts/lock-diff.py "$tmp/base.lock" flake.lock >"$tmp/inputs.txt"
+ci/lock-diff.py "$tmp/base.lock" flake.lock >"$tmp/inputs.txt"
 
 # ##CHECK: markers, after the update so checks against flake.lock see the new
 # revision. checks-todo.md holds only text this repo controls: file, line,
 # expression, instructions, and the recipes' stdout (which by convention
 # carries no fetched free text, see checks.py). Never add stderr to it.
 echo "== evaluate ##CHECK markers"
-.github/scripts/checks.py --json >"$tmp/checks.json"
+ci/checks.py --json >"$tmp/checks.json"
 checks_status=$?
 [ "$checks_status" -eq 0 ] && checks=success || checks=failure
 jq -r '.[] | select(.result == "true")
@@ -192,9 +192,9 @@ fixed=false resolved=false
 if { [ "$eval_status" -ne 0 ] || [ "$warnings" = true ]; } && [ ${#claude[@]} -gt 0 ]; then
   echo "== fix evaluation with Claude"
   run_claude "$here/prompts/fix-eval.md" "$tools" "fix the evaluation"
-  git checkout -q -- flake.lock flake.nix .github
+  git checkout -q -- flake.lock flake.nix ci .tangled
   # Scratch files (eval-*.log, claude-*.md) are gitignored
-  git add -A -- . ':!.github'
+  git add -A -- . ':!ci' ':!.tangled'
   if ! git diff --cached --quiet; then
     commit -m "fix evaluation errors and warnings after flake update"
     fixed=true
@@ -203,14 +203,14 @@ fi
 
 if [ "$todo" = true ] && [ ${#claude[@]} -gt 0 ]; then
   echo "== resolve true ##CHECK markers with Claude"
-  run_claude "$here/prompts/resolve-checks.md" "$tools,Bash(.github/scripts/checks.py --validate)" \
+  run_claude "$here/prompts/resolve-checks.md" "$tools,Bash(ci/checks.py --validate)" \
     "act on the true ##CHECK markers"
-  git checkout -q -- flake.lock flake.nix .github
+  git checkout -q -- flake.lock flake.nix ci .tangled
   # Regenerate flake.nix without inputs Claude removed, then drop their lock
   # entries; without --update-input this updates nothing
   nix run .#write-flake
   nix flake lock
-  git add -A -- . ':!.github'
+  git add -A -- . ':!ci' ':!.tangled'
   if ! git diff --cached --quiet; then
     commit -m "resolve passing ##CHECK markers"
     resolved=true
@@ -236,7 +236,7 @@ else
 fi
 ok=$(INTRO=$intro NOTE="${notes[*]}" EVAL=$eval WARNINGS=$warnings FIXED=$fixed RESOLVED=$resolved CHECKS=$checks \
   BEFORE="$tmp/before.json" AFTER="$tmp/after.json" INPUTS="$tmp/inputs.txt" \
-  CHECKS_JSON="$tmp/checks.json" .github/scripts/pr-body.sh "$tmp/body.md" | sed -n 's/^ok=//p')
+  CHECKS_JSON="$tmp/checks.json" ci/pr-body.sh "$tmp/body.md" | sed -n 's/^ok=//p')
 # Tangled has no draft pull requests: say it in the title instead
 [ "$ok" = true ] || title="[evaluation fails] $title"
 

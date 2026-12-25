@@ -33,7 +33,7 @@ def gh(path: str) -> dict:
 
 
 def locked_rev() -> str:
-    lock = json.loads((Path(__file__).resolve().parents[2] / "flake.lock").read_text())
+    lock = json.loads((Path(__file__).resolve().parents[1] / "flake.lock").read_text())
     nodes = lock["nodes"]
     name = nodes[lock["root"]]["inputs"]["nixpkgs"]
     if not isinstance(name, str):  # follows another input

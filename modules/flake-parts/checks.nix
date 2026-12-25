@@ -18,7 +18,7 @@
             }
             ''
               cd ${self}
-              python3 -I .github/scripts/checks.py --validate
+              python3 -I ci/checks.py --validate
               touch $out
             '';
       }

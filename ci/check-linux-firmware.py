@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 CGIT = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git"
 # Both hosts share nixpkgs; any of them will do
 ATTR = ".#nixosConfigurations.desktop.pkgs.linux-firmware.src"

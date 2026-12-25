@@ -27,8 +27,8 @@ For each entry in checks-todo.md:
   they describe is gone), leave that marker and its code as they
   are and explain why in your summary.
 
-Then run `.github/scripts/eval-hosts.sh` and
-`.github/scripts/checks.py --validate`; both must pass. If removing
+Then run `ci/eval-hosts.sh` and
+`ci/checks.py --validate`; both must pass. If removing
 a workaround breaks evaluation, put it back, keep its marker, and
 say so.
 
@@ -39,7 +39,7 @@ Rules:
   delete its `flake-file.inputs.<name>` declaration, in the module
   that uses it. Do not add or change inputs, and do not edit
   flake.nix or flake.lock; the workflow regenerates both.
-- Do not edit hardware-configuration.nix or anything under .github/.
+- Do not edit hardware-configuration.nix or anything under ci/ or .tangled/.
 - You can only evaluate, not build. Do not claim the result builds.
 - Do not commit; the workflow commits your changes.
 

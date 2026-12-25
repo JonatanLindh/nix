@@ -3,7 +3,7 @@ flake.lock was just updated and the configuration now fails to
 evaluate, evaluates with warnings, or its Hyprland config no longer
 passes the new Hyprland's `--verify-config`.
 
-Run `.github/scripts/eval-hosts.sh` to reproduce. It evaluates both
+Run `ci/eval-hosts.sh` to reproduce. It evaluates both
 hosts, checks each host's generated Hyprland config with that
 host's Hyprland, and writes the output to eval-desktop.log and
 eval-xps.log.
@@ -35,7 +35,7 @@ Rules:
   and explain why in your final message.
 - Do not edit flake.lock, flake.nix (generated from the modules'
   `flake-file.inputs`; do not change those either),
-  hardware-configuration.nix or anything under .github/.
+  hardware-configuration.nix or anything under ci/ or .tangled/.
 - Leave `##CHECK:` comments and the `##` lines under them alone.
 - You can only evaluate, not build. Do not claim the result builds.
 - Do not commit; the workflow commits your changes.

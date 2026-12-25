@@ -62,7 +62,7 @@ let
     '';
 in
 {
-  # `nix flake check` (or .github/scripts/verify-hyprland.sh <host>)
+  # `nix flake check` (or ci/verify-hyprland.sh <host>)
   perSystem =
     { system, ... }:
     {

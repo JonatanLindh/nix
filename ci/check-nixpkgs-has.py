@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 # Both hosts share nixpkgs; any of them will do
 PKGS = ".#nixosConfigurations.desktop.pkgs"
 YES, NO, UNKNOWN = 0, 1, 2

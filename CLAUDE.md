@@ -3,7 +3,7 @@
 This repo marks temporary workarounds with `##CHECK:` comments, so they get
 removed once upstream catches up. The weekly update workflow evaluates them
 and has Claude act on the ones that became true. Full reference:
-`.github/scripts/checks.py` (docstring).
+`ci/checks.py` (docstring).
 
 ```nix
 ##CHECK: nixpkgs_locked(456789)
@@ -95,7 +95,7 @@ stale. A `##CHECK:` marker for an input goes above its declaration.
 ## Adding a check function
 
 A justfile recipe in `[group('check')]`, usually calling a script in
-`.github/scripts/`:
+`ci/`:
 
 - Exit 0 true, 1 false, anything else unknown. Failures (network, rate
   limits, bad arguments) must be unknown, never false.
@@ -107,4 +107,4 @@ A justfile recipe in `[group('check')]`, usually calling a script in
 - Be fast and avoid rate-limited anonymous APIs: `gh api` is authenticated
   (GH_TOKEN in CI); for linux-firmware use git.kernel.org, not GitLab.
 - Test it on a case that is true, one that is false and one that fails.
-- Python helpers have unit tests: `python3 -I .github/scripts/test_checks.py`.
+- Python helpers have unit tests: `python3 -I ci/test_checks.py`.
