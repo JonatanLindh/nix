@@ -51,7 +51,6 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    tangled.url = "git+https://tangled.org/tangled.org/core";
     zen-browser = {
       url = "github:0xc000022070/zen-browser-flake/beta";
       inputs = {
