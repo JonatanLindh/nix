@@ -254,13 +254,8 @@ if [ "$dry_run" = true ]; then
 else
   # The bot's session also pushes: `tangled auth setup-git` makes the CLI
   # git's credential helper, which gets a short-lived token per push
-  ##CHECK: nixpkgs_locked(604155)
-  ## Use the locked nixpkgs' package: `--inputs-from . nixpkgs#tangled-cli`
-  ## instead of the nixpkgs commit pinned below.
-  # tangled#cli (the flake input) would be compiled here, too slow for the
-  # hosted spindle's time limit; this nixpkgs commit's build is cached
-  TANGLED=$(nix build --no-link --print-out-paths \
-    github:NixOS/nixpkgs/43d237b34cd19a93d9b9a92f83dfc63f76298cca#tangled-cli)/bin/tangled || exit 1
+  # From the locked nixpkgs (nixos-unstable), whose build is cached
+  TANGLED=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#tangled-cli)/bin/tangled || exit 1
   export TANGLED PATH="${TANGLED%/*}:$PATH" # the credential helper runs `tangled`
   TANGLED_PASSWORD=${BOT_APP_PASSWORD:?BOT_APP_PASSWORD is needed to push} \
     "$TANGLED" auth login "${BOT_HANDLE:?BOT_HANDLE is needed to push}" || exit 1
