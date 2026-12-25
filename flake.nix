@@ -43,6 +43,11 @@
       flake = false;
     };
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    rex-rune.url = "github:shuv1337/rex-rune/v0.23.1";
     silentSDDM = {
       url = "github:uiriansan/SilentSDDM";
       inputs.nixpkgs.follows = "nixpkgs";

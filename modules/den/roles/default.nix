@@ -17,6 +17,7 @@
 
       <applications/shell/fish>
       <applications/shell/utils>
+      <applications/shell/rex>
       <applications/dev/git>
       <applications/editors/helix>
     ];

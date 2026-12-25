@@ -26,6 +26,7 @@
       <applications/messaging>
       <applications/terminals/ghostty>
       <applications/shell/zellij>
+      <applications/shell/rex/client>
       <applications/security/onepassword>
       <applications/flatpak>
       <applications/localsend>
