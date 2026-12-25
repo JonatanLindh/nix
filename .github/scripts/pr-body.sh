@@ -20,7 +20,7 @@
 # and eval-*.log from eval-hosts.sh, are included when present.
 #
 # Writes ok=true|false to $GITHUB_OUTPUT (and stdout when run elsewhere):
-# whether both hosts evaluate.
+# whether every host evaluates.
 set -uo pipefail
 
 out=${1:?usage: pr-body.sh <out.md>}
@@ -32,7 +32,7 @@ INPUTS=${INPUTS:-} CHECKS_JSON=${CHECKS_JSON:-} EXTRA=${EXTRA:-}
 json_or_empty() { if [ -s "${1:-}" ]; then cat "$1"; else echo '{}'; fi; }
 
 if [ "$EVAL" = success ]; then
-  status="Both hosts evaluate and their Hyprland configs pass \`--verify-config\`."
+  status="Every host evaluates and the Hyprland configs pass \`--verify-config\`."
   ok=true
 else
   status="**Evaluation or the Hyprland config check fails.** Not safe to merge as is."

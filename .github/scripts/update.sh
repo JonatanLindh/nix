@@ -149,9 +149,13 @@ nix eval --json .#nixosConfigurations --apply "$VERSIONS_EXPR" >"$tmp/before.jso
 # flake.nix is generated (flake-file); a new flake-file can render it
 # differently, so regenerate it after updating
 echo "== update flake.lock"
-nix flake update 2>&1 | tee "$tmp/update.log"
+cp flake.lock "$tmp/base.lock"
+nix flake update
 nix run .#write-flake
 if git diff --quiet -- flake.lock flake.nix; then changed=false; else changed=true; fi
+# The input changes for the pull request, from the lock files rather than
+# the update's output (which has git's fetch progress in it)
+.github/scripts/lock-diff.py "$tmp/base.lock" flake.lock >"$tmp/inputs.txt"
 
 # ##CHECK: markers, after the update so checks against flake.lock see the new
 # revision. checks-todo.md holds only text this repo controls: file, line,
@@ -232,7 +236,7 @@ else
   title="Resolve passing ##CHECK markers"
 fi
 ok=$(INTRO=$intro NOTE="${notes[*]}" EVAL=$eval WARNINGS=$warnings FIXED=$fixed RESOLVED=$resolved CHECKS=$checks \
-  BEFORE="$tmp/before.json" AFTER="$tmp/after.json" INPUTS="$tmp/update.log" \
+  BEFORE="$tmp/before.json" AFTER="$tmp/after.json" INPUTS="$tmp/inputs.txt" \
   CHECKS_JSON="$tmp/checks.json" .github/scripts/pr-body.sh "$tmp/body.md" | sed -n 's/^ok=//p')
 # Tangled has no draft pull requests: say it in the title instead
 [ "$ok" = true ] || title="[evaluation fails] $title"
