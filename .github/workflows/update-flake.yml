@@ -5,9 +5,9 @@ name: Update flake
 # this job has write access and a Claude credential. To continue an update PR
 # by hand, push to its branch (refresh-pr.yml rewrites the body) or mention
 # @claude in a comment (claude.yml, owner only).
+# The weekly run moved to Tangled (.tangled/workflows/update.yml); this one
+# is kept for running by hand
 on:
-  schedule:
-    - cron: "0 4 * * 1" # Mondays 04:00 UTC
   workflow_dispatch:
 
 permissions:
