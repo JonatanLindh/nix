@@ -39,15 +39,15 @@ let
     _: _: { stdenvSelector = p: p.stdenvAdapters.useMoldLinker p.stdenv; }
   );
 
-  ##CHECK: github_release_newer(jessolmstead/greycard, v0.14.1)
+  ##CHECK: github_release_newer(jessolmstead/greycard, v0.15.0)
   ## Report only, change nothing.
-  version = "0.14.1";
+  version = "0.15.0";
 
   src = fetchFromGitHub {
     owner = "jessolmstead";
     repo = "greycard";
     tag = "v${version}";
-    hash = "sha256-jqhx39DR9of1OqwxlohP7Om983rRxk2jA4RH3PwrhME=";
+    hash = "sha256-J/5brjYIBoknmNZUhQ2e6LVb2+7WxlVfgYoMtiFAnaU=";
   };
 
   # crates/ort-dylib/src/main.rs: DIST for x86_64 Linux. A new ort in
