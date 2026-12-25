@@ -98,8 +98,9 @@ let
   # Upstream patches crates with copies in vendor/ (slint's femtovg renderer,
   # [patch.crates-io] in Cargo.toml). They are dependencies, so they keep
   # their real sources where crane would make every path crate a stub.
+  # Without src: buildDepsOnly ignores it when dummySrc is set, and warns.
   cargoArtifacts = craneLibMold.buildDepsOnly (
-    commonArgs
+    (removeAttrs commonArgs [ "src" ])
     // {
       dummySrc = craneLibMold.mkDummySrc {
         inherit src;
