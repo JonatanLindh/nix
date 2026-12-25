@@ -3,7 +3,7 @@
 
 A marker is a comment line starting with `##CHECK:` followed by an
 expression. The `##` comment lines directly below it are instructions for
-what to do once the check is true; the update-flake workflow hands true
+what to do once the check is true; the weekly update (update.sh) hands true
 markers to Claude. Without instructions, Claude works out the fix from the
 code the marker sits on (e.g. a nixpkgs input pinned for one PR and the
 packages taken from it). For a marker that should only be reported, say so:

@@ -2,7 +2,7 @@
 # The weekly flake update, for any CI (.tangled/workflows/update.yml): update
 # flake.lock, have Claude fix evaluation errors and act on ##CHECK markers
 # that became true, then push the update branch and open or update its pull
-# request on Tangled. The same steps as .github/workflows/update-flake.yml.
+# request on Tangled.
 #
 # usage: update.sh [--dry-run] [--no-claude]
 #   --dry-run    don't push or touch the pull request; print its body instead.
@@ -50,7 +50,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # Evaluated before and after the update for the pull request's summary.
-# Keep in sync with .github/workflows/update-flake.yml and refresh-pr.yml
 VERSIONS_EXPR='c: {
   "kernel (desktop)" = c.desktop.config.boot.kernelPackages.kernel.version;
   "kernel (xps)" = c.xps.config.boot.kernelPackages.kernel.version;

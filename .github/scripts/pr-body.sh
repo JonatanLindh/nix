@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Write the body of a flake-update PR. Shared by update-flake.yml (fresh
-# update) and refresh-pr.yml (later pushes to the update branch).
+# Write the body of a flake-update PR (update.sh).
 #
 # usage: pr-body.sh <out.md>
 #
@@ -19,8 +18,7 @@
 # claude-summary.md and claude-checks-summary.md in the working directory,
 # and eval-*.log from eval-hosts.sh, are included when present.
 #
-# Writes ok=true|false to $GITHUB_OUTPUT (and stdout when run elsewhere):
-# whether every host evaluates.
+# Prints ok=true|false: whether every host evaluates.
 set -uo pipefail
 
 out=${1:?usage: pr-body.sh <out.md>}
@@ -49,11 +47,7 @@ if [ "$ok" = true ] && [ "$WARNINGS" = true ]; then
 fi
 [ -n "$NOTE" ] && status="$status $NOTE"
 
-if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  echo "ok=$ok" >>"$GITHUB_OUTPUT"
-else
-  echo "ok=$ok"
-fi
+echo "ok=$ok"
 
 {
   echo "$INTRO"

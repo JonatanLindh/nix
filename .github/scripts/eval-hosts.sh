@@ -4,9 +4,8 @@
 # (verify-hyprland.sh: the flake check hyprland-<host>, which builds only the
 # config files and fetches Hyprland).
 # Writes the output per host to eval-<host>.log and fails if any host fails.
-# Evaluation warnings do not fail the script; they are reported as the
-# `warnings` step output when run in GitHub Actions. In any CI (CI=true, as
-# GitHub Actions and Tangled set it) every host's log is printed.
+# Evaluation warnings do not fail the script; it says when there are any.
+# In CI (CI=true, as Tangled sets it) every host's log is printed.
 #
 # Locally, a passing result is remembered per working-copy tree in
 # .eval-checked (gitignored), so the same contents are not evaluated twice.
@@ -15,7 +14,6 @@ set -uo pipefail
 
 status=0
 ci=${CI:-}
-gha=${GITHUB_ACTIONS:-}
 cache=.eval-checked
 force=false
 [ "${1:-}" = --force ] && force=true
@@ -52,7 +50,6 @@ verify_hyprland() {
 }
 
 for host in $hosts; do
-  [ -n "$gha" ] && echo "::group::Evaluate $host"
   if nix eval --raw ".#nixosConfigurations.$host.config.system.build.toplevel.drvPath" \
     >"eval-$host.log" 2>&1; then
     echo "$host: ok${ci:+ (${SECONDS}s in)}"
@@ -76,16 +73,12 @@ for host in $hosts; do
     cat "eval-$host.log"
     echo
   fi
-  [ -n "$gha" ] && echo "::endgroup::"
 done
 
 warnings=false
 if grep -E '^(evaluation warning|trace: (evaluation )?warning):' eval-*.log; then
   warnings=true
   echo "Evaluation warnings found"
-fi
-if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  echo "warnings=$warnings" >>"$GITHUB_OUTPUT"
 fi
 
 if [ "$status" -eq 0 ] && [ -n "$tree" ]; then
