@@ -118,13 +118,13 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "list_agents",
-            "Claude Code sessions running in herdr (working, needs the user, idle) and the shell's background tasks (with their summary and diffstat when done).",
+            "Claude Code sessions running in Rex (working, needs the user, idle) and the shell's background tasks (with their summary and diffstat when done).",
             json!({}),
             &[],
         ),
         tool(
             "start_task",
-            "Start a background Claude Code task in one of the configured jj repos (list_repos). It runs in herdr, in a jj workspace of its own; the user is notified if it needs them, and reviews and applies it from the bar.",
+            "Start a background Claude Code task in one of the configured jj repos (list_repos). It runs in Rex, in a jj workspace of its own; the user is notified if it needs them, and reviews and applies it from the bar.",
             json!({"repo": {"type": "string"}, "prompt": {"type": "string"}}),
             &["repo", "prompt"],
         ),

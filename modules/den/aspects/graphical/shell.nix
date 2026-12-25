@@ -166,7 +166,7 @@
         };
 
         # The jj repos the launcher's `@` (and `shell msg task`) can start a background Claude
-        # Code task in: each runs Claude Code in herdr, in a jj workspace of its own, shown in
+        # Code task in: each runs Claude Code in Rex, in a jj workspace of its own, shown in
         # the bar's Claude panel, where its change can be applied (put before the working copy).
         xdg.configFile."shell/agents.json".text = builtins.toJSON {
           repos = [

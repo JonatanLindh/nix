@@ -1,38 +1,42 @@
-//! Claude Code, seen from the shell through herdr: the sessions running in it, and background
-//! tasks the shell starts there itself. A session started outside herdr isn't seen.
+//! Claude Code, seen from the shell through Rex: the sessions running in this machine's Rex
+//! server, and background tasks the shell starts there itself. A session started outside Rex
+//! isn't seen.
 //!
-//! herdr tells the shell everything: `herdr agent list`, every couple of seconds, gives each
-//! agent's state (working, blocked on you, idle), its title, and a count of the turns it has
-//! finished. A session is a Claude agent herdr lists that isn't a task; you're notified when
-//! it needs you, or finishes a long turn, unless herdr is in front.
+//! Claude Code reports its state (working, blocked on you, idle) to the terminal it runs in, and
+//! Rex keeps it. One `rex do` runs `assets/agents.lua` in the background, which prints every
+//! terminal with Claude Code in it whenever something changes. A session is one that isn't a
+//! task's; you're notified when it needs you, or finishes a long turn, unless a Rex app is
+//! connected (it notifies about its terminals itself).
 //!
 //! **Tasks.** A prompt sent from the launcher (`@`) or `shell msg task` to a repo (a jj repo
 //! listed in `$XDG_CONFIG_HOME/shell/agents.json`, ~/nix by default) gets a jj workspace of its
-//! own and a herdr workspace in it, where Claude Code runs interactively (auto mode) with that
+//! own and a Rex session in it, where Claude Code runs interactively (auto mode) with that
 //! prompt. Nobody needs to watch it. When a turn ends, its transcript says what it said last,
 //! and whether that was a question (a final `NEEDS INPUT:` line); blocked, it waits on its
-//! question tool or a permission prompt. Either way you're notified, and Answer brings herdr up
+//! question tool or a permission prompt. Either way you're notified, and Answer brings Rex up
 //! on it; when it's done its change can be applied (put before your working copy, as a change
-//! of its own) or thrown away. Its herdr workspace outlives the shell and any window; tasks are
+//! of its own) or thrown away. Its Rex session outlives the shell and any window; tasks are
 //! kept under `$XDG_STATE_HOME/shell/agents/<id>/`.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
 
-/// How often herdr is asked about its agents.
-const TICK: Duration = Duration::from_secs(2);
+/// How long after Rex's server went away (or wasn't there) to look for it again.
+const RETRY: Duration = Duration::from_secs(10);
 /// A session that worked at least this long says so when it finishes out of sight.
 const WORTH_TELLING: Duration = Duration::from_secs(20);
-/// The title of the terminal window the shell opens herdr in.
-const HERDR_WINDOW: &str = "herdr";
-/// The start of a task's agent's name in herdr.
-const TASK_AGENT: &str = "task-";
+/// Watches Rex's terminals for Claude Code.
+const WATCH: &str = include_str!("../../assets/agents.lua");
+/// The window class of Rex Rune, the Rex app.
+const REX_APP: &str = "dev.shuv.rex-rune";
 
 // ---- Sessions
 
@@ -54,10 +58,21 @@ impl SessionState {
     }
 }
 
+/// Where in Rex a terminal is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Terminal {
+    pub session: String,
+    /// Its tab, while it's in one.
+    #[serde(default)]
+    pub window: Option<String>,
+    pub block: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
-    /// Its herdr pane.
+    /// Its terminal's Rex block.
     pub id: String,
+    pub terminal: Terminal,
     pub cwd: String,
     pub state: SessionState,
     /// Since the state last changed (or the shell first saw it).
@@ -101,12 +116,12 @@ pub struct Task {
     /// Claude Code's session, to start it again where it was.
     #[serde(default)]
     pub session: Option<String>,
-    /// Its herdr workspace.
+    /// The Rex terminal its Claude Code runs in.
     #[serde(default)]
-    pub herdr: Option<String>,
-    /// herdr's count of its agent's finished turns, when the last one was looked at.
+    pub terminal: Option<Terminal>,
+    /// It waits on its question tool or a permission prompt (not on an answer to its last turn).
     #[serde(default)]
-    pub turns: Option<u64>,
+    pub blocked: bool,
     /// What it's doing while it starts ("Making its workspace").
     #[serde(default)]
     pub doing: Option<String>,
@@ -152,15 +167,15 @@ impl Task {
         format!("shell-agent-{}", self.id)
     }
 
-    /// Its agent's name in herdr.
-    fn agent(&self) -> String {
-        format!("{TASK_AGENT}{}", self.id)
+    /// Its Rex session's name.
+    fn label(&self) -> String {
+        format!("{} · {}", self.repo, truncate(&self.title(), 40))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Agents {
-    /// In herdr's order.
+    /// In Rex's order.
     pub sessions: Vec<Session>,
     /// Newest first.
     pub tasks: Vec<Task>,
@@ -252,9 +267,12 @@ pub fn start(sink: impl Fn(Agents) + Send + Sync + 'static) {
     crate::runtime::detach(async {
         let mut seen = false;
         loop {
-            tick(seen).await;
-            seen = true;
-            tokio::time::sleep(TICK).await;
+            if let Err(e) = watch(&mut seen).await {
+                eprintln!("agents: {e:#}");
+            }
+            // Rex isn't running: no sessions, and tasks wait for it.
+            change(|a| a.sessions.clear());
+            tokio::time::sleep(RETRY).await;
         }
     });
 }
@@ -328,8 +346,8 @@ async fn notify(title: String, body: String, actions: &[(&str, &str)]) -> Option
 struct Client {
     address: String,
     #[serde(default)]
-    title: String,
-    #[serde(default)]
+    class: String,
+    #[serde(default, rename = "focusHistoryID")]
     focus_history_id: i64,
 }
 
@@ -338,17 +356,15 @@ fn hyprctl_json<T: serde::de::DeserializeOwned>(what: &str) -> Option<T> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
-/// The window the shell opened herdr in.
-fn herdr_window() -> Option<String> {
+/// The Rex app's window that last had the keyboard.
+fn rex_window() -> Option<String> {
     let clients: Vec<Client> = hyprctl_json("clients")?;
-    let mut herdr: Vec<Client> = clients.into_iter().filter(|c| c.title == HERDR_WINDOW).collect();
-    herdr.sort_by_key(|c| c.focus_history_id);
-    herdr.into_iter().next().map(|c| c.address)
+    clients.into_iter().filter(|c| c.class == REX_APP).min_by_key(|c| c.focus_history_id).map(|c| c.address)
 }
 
-/// herdr's window is in front (where its agents show without being told).
-fn herdr_in_front() -> bool {
-    hyprctl_json::<Client>("activewindow").is_some_and(|c| c.title == HERDR_WINDOW)
+/// Rex is in front (where its terminals show without being told).
+fn rex_in_front() -> bool {
+    hyprctl_json::<Client>("activewindow").is_some_and(|c| c.class == REX_APP)
 }
 
 /// Brings `address` forward (its workspace too).
@@ -359,137 +375,184 @@ pub fn focus(address: &str) {
     }
 }
 
-/// Brings the session's pane up in herdr.
+/// Brings the session's terminal up in Rex.
 pub fn focus_session(id: &str) {
-    let pane = id.to_string();
-    std::thread::spawn(move || show_herdr(None, Some(&pane)));
+    let Some(session) = agents().sessions.into_iter().find(|s| s.id == id) else { return };
+    std::thread::spawn(move || show(&session.terminal));
 }
 
-// ---- herdr
+// ---- Rex
 
-/// Runs `herdr <args>` and reads its JSON answer: the `result`, or its error.
-async fn herdr(args: &[&str]) -> anyhow::Result<Value> {
-    let out = tokio::process::Command::new("herdr")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .map_err(|e| anyhow::anyhow!("herdr: {e}"))?;
-    // Answers on stdout, errors (also JSON) on stderr.
-    let reply: Value = serde_json::from_slice(&out.stdout).or_else(|_| serde_json::from_slice(&out.stderr)).map_err(|_| {
-        let err = String::from_utf8_lossy(&out.stderr);
-        anyhow::anyhow!("herdr {}: {}", args.first().unwrap_or(&""), err.lines().last().unwrap_or("no answer").trim())
-    })?;
-    if let Some(error) = reply.get("error") {
-        let code = error.get("code").and_then(Value::as_str).unwrap_or("error");
-        let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-        anyhow::bail!("herdr: {code}: {message}");
+/// `rex`, on this machine's server (its user service, never one the command starts itself).
+fn rex_command() -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("rex");
+    command.arg("--autostart=false").stdin(Stdio::null());
+    command
+}
+
+/// Runs `rex <args>`: its stdout, or its error.
+async fn rex(args: &[&str]) -> anyhow::Result<String> {
+    let out = rex_command().args(args).output().await.map_err(|e| anyhow::anyhow!("rex: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let line = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim().to_string();
+        anyhow::bail!("rex {}: {line}", args.first().unwrap_or(&""));
     }
-    Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// An agent, as `herdr agent list` and `get` describe it.
+/// What `assets/agents.lua` prints.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Snapshot {
+    /// A Rex app is connected.
+    #[serde(default)]
+    app: bool,
+    #[serde(default)]
+    agents: Vec<Listed>,
+}
+
+/// A terminal with Claude Code in it.
 #[derive(Debug, Clone, Deserialize)]
 struct Listed {
+    #[serde(flatten)]
+    terminal: Terminal,
+    /// "working", "blocked", "done" (a turn, not looked at), "idle" or "error".
+    state: String,
+    /// What it waits for, blocked.
     #[serde(default)]
-    name: Option<String>,
-    /// What it is ("claude").
+    msg: Option<String>,
     #[serde(default)]
-    agent: String,
-    #[serde(default)]
-    agent_status: String,
-    /// The turns it has finished.
-    #[serde(default)]
-    completion_seq: u64,
+    title: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
-    pane_id: String,
-    #[serde(default)]
-    terminal_title_stripped: Option<String>,
 }
 
-/// herdr's agents, or `None` when its server doesn't answer.
-async fn list() -> Option<Vec<Listed>> {
-    let got = herdr(&["agent", "list"]).await.ok()?;
-    serde_json::from_value(got.get("agents")?.clone()).ok()
-}
-
-/// One agent, or `None` when herdr has no such agent (it exited, or herdr restarted).
-async fn get(agent: &str) -> Option<Listed> {
-    let got = herdr(&["agent", "get", agent]).await.ok()?;
-    serde_json::from_value(got.get("agent").unwrap_or(&got).clone()).ok()
-}
-
-/// `herdr agent read`: what's on the agent's screen.
-async fn screen(agent: &str) -> String {
-    match tokio::process::Command::new("herdr").args(["agent", "read", agent]).output().await {
-        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
-        Err(_) => String::new(),
-    }
-}
-
-/// Starts herdr's server unless it runs (its user service, else a transient one).
-async fn ensure_herdr() -> anyhow::Result<()> {
-    if herdr(&["workspace", "list"]).await.is_ok() {
+/// Follows Rex until its server goes away. `seen`: it has been looked at before.
+async fn watch(seen: &mut bool) -> anyhow::Result<()> {
+    if rex(&["ls"]).await.is_err() {
         return Ok(());
     }
-    let started = tokio::process::Command::new("systemctl").args(["--user", "start", "herdr.service"]).status().await.is_ok_and(|s| s.success());
-    if !started {
-        let herdr = which("herdr").ok_or_else(|| anyhow::anyhow!("herdr isn't installed"))?;
-        let _ = tokio::process::Command::new("systemd-run")
-            .args(["--user", "--collect", "--quiet", "--unit", "herdr"])
-            .arg(herdr)
-            .arg("server")
-            .status()
-            .await;
+    let mut child = rex_command().args(["do", "--all", "-e", WATCH]).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("rex do: no output"))?;
+    let mut lines = BufReader::new(stdout).lines();
+    while let Some(line) = lines.next_line().await? {
+        let snapshot = serde_json::from_str(&line).map_err(|e| anyhow::anyhow!("rex do: {e}"))?;
+        look(&snapshot, *seen).await;
+        *seen = true;
     }
+    Ok(())
+}
+
+/// The state Claude Code reports in a terminal, and what it waits for; `None` when it isn't
+/// running there.
+async fn status(t: &Terminal) -> Option<(String, String)> {
+    let got = rex(&["block", "call", "-s", &t.session, "-b", &t.block, "program_status"]).await.ok()?;
+    status_in(&serde_json::from_str(&got).ok()?)
+}
+
+fn status_in(reply: &Value) -> Option<(String, String)> {
+    let records = reply.get("records")?.as_array()?;
+    let own = records.iter().find(|r| r.get("id").is_none() && r.get("app").and_then(Value::as_str) == Some("claude-code"))?;
+    let field = |name: &str| own.get(name).and_then(Value::as_str).unwrap_or("").to_string();
+    Some((field("state"), field("msg")))
+}
+
+/// Starts Rex's user service unless its server runs.
+async fn ensure_rex() -> anyhow::Result<()> {
+    if rex(&["ls"]).await.is_ok() {
+        return Ok(());
+    }
+    let _ = tokio::process::Command::new("systemctl").args(["--user", "start", "rex.service"]).status().await;
     for _ in 0..20 {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if herdr(&["workspace", "list"]).await.is_ok() {
+        if rex(&["ls"]).await.is_ok() {
             return Ok(());
         }
     }
-    anyhow::bail!("herdr's server didn't start")
+    anyhow::bail!("Rex's server didn't start")
 }
 
-/// Brings herdr forward on `workspace` and/or `target` (an agent or pane): its window, or a new
-/// one attached to it. Blocking; call it off the UI thread.
-fn show_herdr(workspace: Option<&str>, target: Option<&str>) {
-    let run = |args: &[&str]| {
-        let _ = std::process::Command::new("herdr").args(args).stdin(std::process::Stdio::null()).output();
-    };
-    if let Some(w) = workspace {
-        run(&["workspace", "focus", w]);
+/// Runs `command` in the task's workspace, in a new tab of its Rex session, or in a new session
+/// when it has none (a session ends with its last program).
+async fn open_terminal(task: &Task, tab: &str, command: &[&str]) -> anyhow::Result<Terminal> {
+    let ws = task.workspace().to_string_lossy().into_owned();
+    if let Some(t) = &task.terminal
+        && rex(&["session", "inspect", &t.session]).await.is_ok()
+    {
+        let mut args = vec!["window", "new", tab, "-s", &t.session, "-c", &ws, "--json", "--"];
+        args.extend(command);
+        return opened(&serde_json::from_str(&rex(&args).await?)?, Some(&t.session));
     }
-    if let Some(t) = target {
-        run(&["agent", "focus", t]);
-    }
-    match herdr_window() {
-        Some(window) => focus(&window),
-        None => crate::ui::launch(&["uwsm-app", "--", "ghostty", &format!("--title={HERDR_WINDOW}"), "-e", "herdr"]),
+    let label = task.label();
+    let mut args = vec!["new", &label, "-c", &ws, "--window", tab, "--json", "--"];
+    args.extend(command);
+    opened(&serde_json::from_str(&rex(&args).await?)?, None)
+}
+
+/// The terminal `rex new` or (in `session`) `rex window new` made.
+fn opened(made: &Value, session: Option<&str>) -> anyhow::Result<Terminal> {
+    let window = made.pointer("/initial_windows/0").unwrap_or(made);
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+    Ok(Terminal {
+        session: session.map(str::to_string).or_else(|| text(made.get("session_id"))).ok_or_else(|| anyhow::anyhow!("rex made no session"))?,
+        window: text(window.get("window_id")),
+        block: text(window.pointer("/block_ids/0")).ok_or_else(|| anyhow::anyhow!("rex made no terminal"))?,
+    })
+}
+
+/// Rex Rune's link to a terminal's tab, on this machine.
+fn link(t: &Terminal) -> String {
+    let tab = t.window.as_ref().map(|w| format!("&tab={w}")).unwrap_or_default();
+    format!("rex://session?host=local&session={}{tab}", t.session)
+}
+
+/// Brings the Rex app forward on the terminal: its window (which takes the link), or a new one.
+/// Blocking; call it off the UI thread.
+fn show(t: &Terminal) {
+    let window = rex_window();
+    crate::ui::launch(&["uwsm-app", "--", "rex-rune", &link(t)]);
+    if let Some(window) = window {
+        focus(&window);
     }
 }
 
-/// Waits for Claude Code in `agent` to take a prompt, getting it past what it shows first: the
-/// trust question for a folder it hasn't seen (the task's workspace, which the shell made in a
-/// repo you listed) and one-off notices. Its count of finished turns, then.
-async fn ready(agent: &str) -> anyhow::Result<u64> {
-    for _ in 0..45 {
-        let shown = screen(agent).await;
-        let tail: String = shown.lines().rev().take(30).collect::<Vec<_>>().join("\n");
-        if tail.contains("Yes, I trust this folder") {
-            herdr(&["agent", "send-keys", agent, "down", "enter"]).await?;
-        } else if tail.contains("Esc to close") || tail.contains("Esc to dismiss") || tail.contains("Esc to skip") {
-            herdr(&["agent", "send-keys", agent, "esc"]).await?;
-        } else if let Some(a) = get(agent).await.filter(|a| a.agent_status == "idle") {
-            return Ok(a.completion_seq);
+/// Waits for Claude Code to get going in a new terminal, past what it shows first: the trust
+/// question for a folder it hasn't seen (the task's workspace, which the shell made in a repo
+/// you listed) and one-off notices. With a prompt it goes to work; without one (`resumed`),
+/// it's there once idle.
+async fn ready(t: &Terminal, resumed: bool) -> anyhow::Result<()> {
+    let target = ["-s", t.session.as_str(), "-b", t.block.as_str()];
+    let key = async |key: &str| rex(&[&["send-key"], &target[..], &[key]].concat()).await;
+    // Looks at it blocked on something else (it says so just before it shows what on).
+    let mut blocked = 0;
+    for _ in 0..120 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let reported = status(t).await;
+        let state = reported.as_ref().map_or("", |(state, _)| state.as_str());
+        if matches!(state, "working" | "done") || (resumed && state == "idle") {
+            return Ok(());
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let shown = rex(&[&["capture"], &target[..], &["--trim"]].concat()).await.map_err(|e| anyhow::anyhow!("Claude Code didn't start: {e}"))?;
+        let tail: Vec<&str> = shown.lines().rev().take(30).collect();
+        if tail.iter().any(|l| l.contains("Yes, I trust this folder")) {
+            let chosen = tail.iter().any(|l| l.contains('❯') && l.contains("Yes, I trust this folder"));
+            key(if chosen { "enter" } else { "down" }).await?;
+        } else if tail.iter().any(|l| ["Esc to close", "Esc to dismiss", "Esc to skip"].iter().any(|n| l.contains(n))) {
+            key("escape").await?;
+        } else if state == "blocked" {
+            blocked += 1;
+            if blocked == 4 {
+                // It already asks something of its own.
+                return Ok(());
+            }
+            continue;
+        }
+        blocked = 0;
     }
-    anyhow::bail!("Claude Code didn't get ready in herdr")
+    anyhow::bail!("Claude Code didn't get ready in Rex")
 }
 
-const SYSTEM: &str = "You are running as a background task the user started from their desktop shell. You run in a herdr pane that \
+const SYSTEM: &str = "You are running as a background task the user started from their desktop shell. You run in a Rex terminal that \
 nobody watches while you work, so work on your own: make reasonable choices yourself and say what you chose. Only when \
 you can't go on without the user (a decision only they can make, something you need that isn't there, or an action you \
 need that was refused) ask them, with your question tool or by ending your turn with a line starting `NEEDS INPUT:` \
@@ -501,100 +564,72 @@ When you're done: describe the change with `jj describe -m \"...\"` in the style
 end with a short summary of what you changed and how you checked it. Don't push, don't create bookmarks, and don't run \
 anything that needs sudo or changes the running system (no `just switch`, no `nixos-rebuild switch`).";
 
-/// Starts Claude Code in `pane` as the task's agent (continuing its session, if it has one),
-/// and counts its turns from there.
-async fn start_agent(task: &Task, pane: &str) -> anyhow::Result<()> {
-    let agent = task.agent();
-    let mut args = vec!["agent", "start", &agent, "--kind", "claude", "--pane", pane, "--timeout", "60000", "--", "--permission-mode", "auto"];
-    if let Some(session) = &task.session {
-        args.extend(["--resume", session]);
+/// Starts Claude Code for the task in Rex: with its prompt, or continuing its session if it has
+/// one.
+async fn start_agent(task: &Task) -> anyhow::Result<()> {
+    let how = SYSTEM.replace("REPO", &task.repo_path).replace("WS", &task.workspace().to_string_lossy());
+    let mut command = vec!["claude", "--permission-mode", "auto", "--append-system-prompt", &how];
+    match &task.session {
+        Some(session) => command.extend(["--resume", session]),
+        None => command.extend(["--", &task.prompt]),
     }
-    if let Err(e) = herdr(&args).await {
-        // Blocked on its first screen: `ready` deals with that.
-        if !e.to_string().contains("agent_not_ready") {
-            return Err(e);
-        }
-    }
-    let turns = ready(&agent).await?;
-    change_task(&task.id, |t| t.turns = Some(turns));
-    Ok(())
+    let terminal = open_terminal(task, "Claude", &command).await?;
+    change_task(&task.id, |t| t.terminal = Some(terminal.clone()));
+    ready(&terminal, task.session.is_some()).await
 }
 
-/// A herdr workspace for the task, in its jj workspace.
-async fn herdr_workspace(task: &Task) -> anyhow::Result<(String, String)> {
-    let label = format!("{} · {}", task.repo, truncate(&task.title(), 40));
-    let ws = task.workspace().to_string_lossy().into_owned();
-    let made = herdr(&["workspace", "create", "--cwd", &ws, "--label", &label, "--no-focus"]).await?;
-    let workspace = made.pointer("/workspace/workspace_id").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("herdr made no workspace"))?;
-    let pane = made.pointer("/root_pane/pane_id").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("herdr made no pane"))?;
-    Ok((workspace.to_string(), pane.to_string()))
-}
-
-/// The task's agent running in herdr, starting it again where it was if it isn't (it exited,
-/// or herdr restarted): in its workspace's first pane, or in a new workspace.
+/// The task's Claude Code running in Rex, started again where it was if it isn't (it exited, or
+/// Rex restarted).
 async fn revive(id: &str) -> anyhow::Result<()> {
     let Some(task) = find_task(id) else { return Ok(()) };
-    if get(&task.agent()).await.is_some() {
+    if let Some(t) = &task.terminal
+        && status(t).await.is_some()
+    {
         return Ok(());
     }
-    ensure_herdr().await?;
-    let pane = match &task.herdr {
-        Some(w) => herdr(&["pane", "list", "--workspace", w])
-            .await
-            .ok()
-            .and_then(|r| r.get("panes").and_then(Value::as_array).and_then(|p| p.first()).and_then(|p| p.get("pane_id")).and_then(Value::as_str).map(str::to_string)),
-        None => None,
-    };
-    let pane = match pane {
-        Some(pane) => pane,
-        None => {
-            let (workspace, pane) = herdr_workspace(&task).await?;
-            change_task(id, |t| t.herdr = Some(workspace.clone()));
-            pane
-        }
-    };
-    start_agent(&task, &pane).await
+    ensure_rex().await?;
+    start_agent(&task).await
 }
 
-// ---- Following herdr
+// ---- Following Rex
 
-async fn tick(seen: bool) {
-    let Some(listed) = list().await else {
-        // herdr isn't running: no sessions, and tasks wait for it.
-        return change(|a| a.sessions.clear());
-    };
-    sessions(&listed, seen);
+/// What's in Rex now. `seen` is false on the first look.
+async fn look(now: &Snapshot, seen: bool) {
+    sessions(now, seen);
     let snapshot = agents();
     for task in snapshot.tasks.iter().filter(|t| matches!(t.state, TaskState::Running | TaskState::NeedsYou | TaskState::Done)) {
-        let agent = task.agent();
-        match listed.iter().find(|l| l.name.as_deref() == Some(agent.as_str())) {
-            Some(l) => follow(task, l).await,
-            // Gone without finishing its turn (it exited, or herdr restarted).
+        let Some(terminal) = &task.terminal else { continue };
+        match now.agents.iter().find(|l| l.terminal.block == terminal.block) {
+            Some(l) => follow(task, l, seen).await,
+            // Gone without finishing its turn (it exited, or Rex restarted).
             None if task.state == TaskState::Running => settle(&task.id).await,
             None => {}
         }
     }
 }
 
-/// The sessions herdr lists now, telling you what changed out of sight (not on the first look,
+/// The sessions in Rex now, telling you what changed out of sight (not on the first look,
 /// `seen` false).
-fn sessions(listed: &[Listed], seen: bool) {
+fn sessions(snapshot: &Snapshot, seen: bool) {
     let now = Utc::now();
     let mut tells = Vec::new();
     change(|a| {
         let before = std::mem::take(&mut a.sessions);
-        a.sessions = listed
+        let of_tasks: Vec<&str> = a.tasks.iter().filter_map(|t| Some(t.terminal.as_ref()?.block.as_str())).collect();
+        a.sessions = snapshot
+            .agents
             .iter()
-            .filter(|l| l.agent == "claude" && !l.name.as_deref().unwrap_or("").starts_with(TASK_AGENT))
+            .filter(|l| !of_tasks.contains(&l.terminal.block.as_str()))
             .map(|l| {
-                let state = SessionState::of(&l.agent_status);
-                let was = before.iter().find(|s| s.id == l.pane_id);
+                let state = SessionState::of(&l.state);
+                let was = before.iter().find(|s| s.id == l.terminal.block);
                 let s = Session {
-                    id: l.pane_id.clone(),
+                    id: l.terminal.block.clone(),
+                    terminal: l.terminal.clone(),
                     cwd: l.cwd.clone().unwrap_or_default(),
                     state,
                     since: was.filter(|w| w.state == state).map_or(now, |w| w.since),
-                    title: l.terminal_title_stripped.clone().filter(|t| !t.trim().is_empty()),
+                    title: l.title.clone().filter(|t| !t.trim().is_empty()),
                 };
                 let what = s.title.clone().unwrap_or_default();
                 match was {
@@ -608,14 +643,11 @@ fn sessions(listed: &[Listed], seen: bool) {
             })
             .collect();
     });
-    if !seen || cfg!(test) {
+    if !seen || snapshot.app || cfg!(test) {
         return;
     }
     for (title, body, id) in tells {
         crate::runtime::detach(async move {
-            if herdr_in_front() {
-                return;
-            }
             if notify(title, body, &[("default", "Show")]).await.is_some() {
                 focus_session(&id);
             }
@@ -623,23 +655,15 @@ fn sessions(listed: &[Listed], seen: bool) {
     }
 }
 
-/// A task, as herdr sees its agent: a finished turn to look at, blocked on you, or working
-/// again (after an answer, or something you asked it in herdr after it was done).
-async fn follow(task: &Task, l: &Listed) {
-    // Turns before the shell counted them (a task from before it did): the one that's over.
-    let turn_over = match task.turns {
-        Some(turns) => l.completion_seq > turns,
-        None => matches!(l.agent_status.as_str(), "idle" | "done"),
-    };
-    match l.agent_status.as_str() {
-        "idle" | "done" if turn_over => {
-            change_task(&task.id, |t| t.turns = Some(l.completion_seq));
-            settle(&task.id).await;
-        }
+/// A task, as its Claude Code reports itself: a finished turn to look at, blocked on you, or
+/// working again (after an answer, or something you asked it in Rex after it was done).
+async fn follow(task: &Task, l: &Listed, seen: bool) {
+    match l.state.as_str() {
         "blocked" if task.state != TaskState::NeedsYou => {
-            let question = transcript_of(task).and_then(|t| asking(&t)).unwrap_or_else(|| "Waiting for you in herdr".into());
+            let question = transcript_of(task).and_then(|t| asking(&t)).or_else(|| l.msg.clone()).unwrap_or_else(|| "Waiting for you in Rex".into());
             change_task(&task.id, |t| {
                 t.state = TaskState::NeedsYou;
+                t.blocked = true;
                 t.question = Some(question.clone());
             });
             tell(&task.id, question);
@@ -647,10 +671,19 @@ async fn follow(task: &Task, l: &Listed) {
         "working" if task.state != TaskState::Running => {
             change_task(&task.id, |t| {
                 t.state = TaskState::Running;
+                t.blocked = false;
                 t.question = None;
                 t.finished = None;
                 t.error = None;
             });
+        }
+        "blocked" | "working" => {}
+        // Its turn is over: just now, or (on the first look) maybe while the shell wasn't there.
+        // Asked again, as what the script saw may be from just before it went to work.
+        _ if task.state == TaskState::Running || task.blocked || (!seen && task.state == TaskState::NeedsYou) => {
+            if !matches!(status(&l.terminal).await, Some((state, _)) if state == "working" || state == "blocked") {
+                settle(&task.id).await;
+            }
         }
         _ => {}
     }
@@ -678,6 +711,7 @@ async fn settle(id: &str) {
     let states = change_task(id, |t| {
         t.diffstat = Some(diffstat.clone());
         t.doing = None;
+        t.blocked = false;
         if session.is_some() {
             t.session = session.clone();
         }
@@ -700,8 +734,8 @@ async fn settle(id: &str) {
     }
 }
 
-/// Notifies about task `id` (a question, or that it's done), unless herdr is in front. Its
-/// action brings the task up in herdr.
+/// Notifies about task `id` (a question, or that it's done), unless Rex is in front. Its
+/// action brings the task up there.
 fn tell(id: &str, question: String) {
     if cfg!(test) {
         return;
@@ -709,7 +743,7 @@ fn tell(id: &str, question: String) {
     let Some(task) = find_task(id) else { return };
     let id = id.to_string();
     crate::runtime::detach(async move {
-        if herdr_in_front() {
+        if rex_in_front() {
             return;
         }
         let (title, body, action) = match task.state {
@@ -833,7 +867,7 @@ async fn run(dir: &Path, argv: &[&str]) -> anyhow::Result<String> {
 
 async fn diffstat(ws: &Path) -> String {
     match run(ws, &["jj", "diff", "--stat", "-r", "@"]).await {
-        Ok(stat) => stat.lines().last().filter(|l| l.contains("changed")).unwrap_or("").to_string(),
+        Ok(stat) => stat.lines().last().filter(|l| l.contains("changed") && !l.starts_with("0 files")).unwrap_or("").to_string(),
         Err(_) => String::new(),
     }
 }
@@ -857,8 +891,8 @@ pub async fn start_task(repo: String, prompt: String) {
         finished: None,
         change: None,
         session: None,
-        herdr: None,
-        turns: None,
+        terminal: None,
+        blocked: false,
         doing: Some("Making its workspace".into()),
         summary: None,
         question: None,
@@ -893,17 +927,10 @@ async fn launch(task: &Task) -> anyhow::Result<()> {
         t.doing = Some("Copying build caches".into());
     });
     seed_builds(task).await;
-    change_task(&task.id, |t| t.doing = Some("Starting Claude in herdr".into()));
+    change_task(&task.id, |t| t.doing = Some("Starting Claude in Rex".into()));
 
-    ensure_herdr().await?;
-    let (workspace, pane) = herdr_workspace(task).await?;
-    change_task(&task.id, |t| t.herdr = Some(workspace.clone()));
-    start_agent(task, &pane).await?;
-    // How to work goes first in the prompt (herdr types the command line into the pane's shell,
-    // and won't quote prose for it, so it can't be an argument).
-    let how = SYSTEM.replace("REPO", &task.repo_path).replace("WS", &task.workspace().to_string_lossy());
-    let prompt = format!("{how}\n\nThe task:\n{}", task.prompt);
-    herdr(&["agent", "prompt", &task.agent(), &prompt]).await?;
+    ensure_rex().await?;
+    start_agent(task).await?;
     change_task(&task.id, |t| {
         if t.state == TaskState::Starting {
             t.state = TaskState::Running;
@@ -1076,12 +1103,12 @@ fn find_task(id: &str) -> Option<Task> {
     agents().tasks.into_iter().find(|t| t.id == id)
 }
 
-/// Removes the task's herdr workspace (and its Claude Code), its jj workspace and its record
+/// Ends the task's Rex session (and its Claude Code), and removes its jj workspace and its record
 /// (the change stays or goes with the caller).
 async fn clean_up(task: &Task) {
-    if let Some(w) = &task.herdr
-        && let Err(e) = herdr(&["workspace", "close", w]).await
-        && !e.to_string().contains("not_found")
+    if let Some(t) = &task.terminal
+        && let Err(e) = rex(&["kill", &t.session]).await
+        && !e.to_string().contains("not found")
     {
         eprintln!("agents: {e:#}");
     }
@@ -1124,7 +1151,7 @@ pub async fn discard(id: String) {
     clean_up(&task).await;
 }
 
-/// Brings the task up in herdr (starting its Claude Code again where it was, if it isn't
+/// Brings the task up in Rex (starting its Claude Code again where it was, if it isn't
 /// running).
 pub fn open(id: &str) {
     let id = id.to_string();
@@ -1134,23 +1161,22 @@ pub fn open(id: &str) {
             change_task(&id, |t| t.error = Some(message.clone()));
             return;
         }
-        let Some(task) = find_task(&id) else { return };
-        let _ = tokio::task::spawn_blocking(move || show_herdr(task.herdr.as_deref(), Some(&task.agent()))).await;
+        let Some(terminal) = find_task(&id).and_then(|t| t.terminal) else { return };
+        let _ = tokio::task::spawn_blocking(move || show(&terminal)).await;
     });
 }
 
-/// The task's diff, in a new tab of its herdr workspace.
+/// The task's diff, in a new tab of its Rex session.
 pub fn diff(id: &str) {
     let id = id.to_string();
     crate::runtime::detach(async move {
         let Some(task) = find_task(&id) else { return };
-        let Some(workspace) = task.herdr.clone() else { return };
-        let ws = task.workspace().to_string_lossy().into_owned();
-        let Ok(tab) = herdr(&["tab", "create", "--workspace", &workspace, "--cwd", &ws, "--label", "diff", "--focus"]).await else { return };
-        if let Some(pane) = tab.pointer("/root_pane/pane_id").and_then(Value::as_str) {
-            let _ = herdr(&["pane", "send-text", pane, "jj diff --git --color=always -r @ | less -R\n"]).await;
+        match open_terminal(&task, "Diff", &["sh", "-c", "jj diff --git --color=always -r @ | less -R"]).await {
+            Ok(terminal) => {
+                let _ = tokio::task::spawn_blocking(move || show(&terminal)).await;
+            }
+            Err(e) => eprintln!("agents: {e:#}"),
         }
-        let _ = tokio::task::spawn_blocking(move || show_herdr(Some(&workspace), None)).await;
     });
 }
 
@@ -1169,13 +1195,6 @@ mod tests {
     }
 
     #[test]
-    fn task_names_suit_herdr() {
-        let name = format!("{TASK_AGENT}{}", new_id());
-        assert!(name.len() <= 32);
-        assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
-    }
-
-    #[test]
     fn transcripts_are_read() {
         let jsonl = [
             r#"{"type":"user","message":{"content":"hi"}}"#,
@@ -1191,18 +1210,33 @@ mod tests {
     }
 
     #[test]
-    fn herdr_lists_sessions() {
-        let listed: Vec<Listed> = serde_json::from_value(serde_json::json!([
-            {"name": "task-20261218-201536-496b", "agent": "claude", "agent_status": "idle", "completion_seq": 3, "cwd": "/x/ws", "pane_id": "wE:p1"},
-            {"name": "claude", "agent": "claude", "agent_status": "working", "completion_seq": 1, "cwd": "/a/proj", "pane_id": "w1:p1", "terminal_title_stripped": "Fix the bar"},
-            {"name": "opencode", "agent": "opencode", "agent_status": "idle", "cwd": "/a", "pane_id": "w2:p1"},
-        ]))
+    fn rex_lists_sessions() {
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({"app": true, "agents": [
+            {"session": "session:1", "window": "window:1", "block": "block:1", "state": "working", "cwd": "/a/proj", "title": "Fix the bar"},
+            {"session": "session:2", "block": "block:2", "state": "blocked", "msg": "answer: Which?", "cwd": "/a/other", "title": ""},
+        ]}))
         .unwrap();
-        sessions(&listed, false);
+        sessions(&snapshot, false);
         let s = agents().sessions;
-        assert_eq!(s.len(), 1);
-        assert_eq!((s[0].id.as_str(), s[0].state, s[0].project().as_str()), ("w1:p1", SessionState::Working, "proj"));
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].id.as_str(), s[0].state, s[0].project().as_str()), ("block:1", SessionState::Working, "proj"));
         assert_eq!(s[0].title.as_deref(), Some("Fix the bar"));
-        assert_eq!(SessionState::of("blocked"), SessionState::NeedsYou);
+        assert_eq!(link(&s[0].terminal), "rex://session?host=local&session=session:1&tab=window:1");
+        assert_eq!((s[1].state, s[1].title.as_deref()), (SessionState::NeedsYou, None));
+        assert_eq!(link(&s[1].terminal), "rex://session?host=local&session=session:2");
+        // Nothing runs in Rex: the script leaves the list out.
+        assert!(serde_json::from_str::<Snapshot>(r#"{"app":false}"#).unwrap().agents.is_empty());
+    }
+
+    #[test]
+    fn rex_answers_are_read() {
+        let new = serde_json::json!({"session_id": "session:1", "initial_windows": [{"window_id": "window:1", "block_ids": ["block:1"]}]});
+        let tab = serde_json::json!({"window_id": "window:2", "block_ids": ["block:2"], "revision": 12});
+        let terminal = |session: &str, window: &str, block: &str| Terminal { session: session.into(), window: Some(window.into()), block: block.into() };
+        assert_eq!(opened(&new, None).unwrap(), terminal("session:1", "window:1", "block:1"));
+        assert_eq!(opened(&tab, Some("session:1")).unwrap(), terminal("session:1", "window:2", "block:2"));
+        let reply = serde_json::json!({"records": [{"state": "blocked", "kind": "permission", "app": "claude-code", "msg": "trust this folder"}]});
+        assert_eq!(status_in(&reply), Some(("blocked".into(), "trust this folder".into())));
+        assert_eq!(status_in(&serde_json::json!({"records": [{"state": "working", "app": "cargo"}]})), None);
     }
 }

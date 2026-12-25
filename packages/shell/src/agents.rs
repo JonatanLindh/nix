@@ -4,8 +4,8 @@
 //! The icon is a four-pointed spark. It twinkles (a quarter turn, dipping as it goes, then a
 //! rest) in the accent while something works; turns the warning colour and breathes while a
 //! session or task waits for you; and carries a small dot while a finished task waits for a
-//! look. Click opens the panel under it: herdr's Claude sessions (click one to bring it up) and
-//! tasks (answer, look at the diff, apply or throw away), which live in herdr too.
+//! look. Click opens the panel under it: the Claude sessions in Rex (click one to bring it up) and
+//! tasks (answer, look at the diff, apply or throw away), which live in Rex too.
 
 use chrono::Utc;
 use rune::{Beat, Color, Easing, El, LoopSpec, Sequence, Tx, col, el, row, text};
@@ -236,7 +236,7 @@ fn task_card(t: &Task) -> El {
         let id = id.clone();
         buttons = buttons.child(small("diff", "Diff").on_press(move |_: &mut AgentsPanel| agents::diff(&id)));
     }
-    // Its herdr workspace: "Show" (a question gets the prominent Answer instead).
+    // Its Rex session: "Show" (a question gets the prominent Answer instead).
     let answer = t.state == TaskState::NeedsYou;
     if !answer && t.state != TaskState::Starting {
         let id = id.clone();

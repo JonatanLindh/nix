@@ -27,15 +27,27 @@
         users.users.${host.owner}.linger = true;
       };
 
-    homeManager = {
-      imports = [ inputs.rex.homeManagerModules.default ];
+    homeManager =
+      { config, lib, ... }:
+      {
+        imports = [ inputs.rex.homeManagerModules.default ];
 
-      # The rex command, its terminfo and ssh guard, and a personal server
-      # as the systemd user service `rex`, reached here on its local socket
-      # and from my other machines over SSH. A switch doesn't restart it
-      # (that would end every session): `systemctl --user restart rex`.
-      services.rex.enable = true;
-    };
+        # The rex command, its terminfo and ssh guard, and a personal server
+        # as the systemd user service `rex`, reached here on its local socket
+        # and from my other machines over SSH. A switch doesn't restart it
+        # (that would end every session): `systemctl --user restart rex`.
+        services.rex.enable = true;
+
+        # Teach Claude Code to use Rex: its skill, and a hook that tells it at
+        # the start which terminal it's in. By Rex's own setup, which fits them
+        # to its version, after Home Manager merged Claude Code's settings.
+        home.activation.rexSkill = lib.mkIf config.programs.claude-code.enable (
+          lib.hm.dag.entryAfter [ "claudeCodeSettings" ] ''
+            run ${lib.getExe config.services.rex.package} skill setup --agent claude --session-naming \
+              || warnEcho "rex skill setup failed"
+          ''
+        );
+      };
 
     # Rex Rune, which attaches to Rex servers here and over SSH or the tailnet
     client = {

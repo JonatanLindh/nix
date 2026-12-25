@@ -6,7 +6,7 @@
 //!   Qalculate)
 //! - `~` files in home, `d~` files in ~/Downloads (newest first), `/` files anywhere
 //! - `"` clipboard history (also `shell msg clip`), `*` 1Password (also `shell msg op`)
-//! - `@` a background task for Claude Code in one of the repos, run in herdr (also
+//! - `@` a background task for Claude Code in one of the repos, run in Rex (also
 //!   `shell msg task`; see `services::agents`): pick the repo, enter starts it
 //!
 //! One overlay on the `Overlay` layer, moved to the focused monitor as it opens. While open it
@@ -1286,7 +1286,7 @@ impl Launcher {
         match self.mode {
             Mode::Apps => plural(n, "app", "apps"),
             Mode::Run => "Shell command".into(),
-            Mode::Task => "Runs in herdr, in a jj workspace".into(),
+            Mode::Task => "Runs in Rex, in a jj workspace".into(),
             Mode::Calc => "Calculator".into(),
             Mode::Files => {
                 if self.files_busy() && n == 0 {

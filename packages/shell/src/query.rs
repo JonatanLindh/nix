@@ -82,7 +82,7 @@ fn agents_json() -> Value {
                 "workspace": t.workspace(),
                 "error": t.error,
                 "question": t.question,
-                "herdr_workspace": t.herdr,
+                "rex_session": t.terminal.as_ref().map(|t| &t.session),
             })
         })
         .collect();

@@ -17,29 +17,36 @@
           - Existing projects with a `.jj` directory: use `jj` commands for all version-control operations (status, diff, log, describe, new, squash, bookmarks, `jj git push`, etc.), not `git`.
           - Existing projects without a `.jj` directory: use git as normal.
 
-          # Long-running commands go in herdr
+          # Long-running commands go in Rex
 
-          Claude Code runs inside herdr (`HERDR_ENV=1`; see `herdr --skill`).
-          Run anything that takes more than about a minute (builds, test
-          suites, servers) in a herdr pane, so I can watch it and it survives
-          suspend, Claude's process or a tool timeout. Quick commands (grep,
-          `nix eval`, jj, `cargo check`) stay in the Bash tool.
+          I work in Rex, a terminal multiplexer (the `rex` skill, or
+          `rex skill show`; `$REX_BLOCK` is your own terminal). Run anything
+          that takes more than about a minute (builds, test suites, servers) in
+          a Rex tab, so I can watch it and it survives suspend, Claude's process
+          or a tool timeout. Quick commands (grep, `nix eval`, jj,
+          `cargo check`) stay in the Bash tool.
 
-          - Locally: a new tab in the workspace you run in (`$HERDR_WORKSPACE_ID`).
-          - On another machine (`herdr machine list`, then `--machine <label>`):
-            your own workspace there, labeled `claude`; reuse it if it exists.
+          - Locally: a new tab in your own session, without taking focus:
+            `rex run --label <job> --focus=false --keep-open --json -- bash -c '<cmd>'`.
+            Without `$REX_BLOCK` (you run outside Rex), use a session labeled
+            `claude`, as on another machine.
+          - On another machine (`rex hosts`, then `rex -S <host> ...`): your own
+            session there, labeled `claude`; reuse it if it exists.
           - One tab per independent job; split panes only for things watched
-            side by side (a build and `journalctl -f`); another workspace only
-            for a different task or repo.
-          - Never split, type into or close my panes, tabs or workspaces: only
-            what you created.
+            side by side (a build and `journalctl -f`); another session only for
+            a different task or repo.
+          - Never split, type into or close my panes, tabs or sessions: only what
+            you created. Close your tabs once nobody needs their output.
           - sudo: say in chat what you'll run as root and why, then run the
             whole root part as one `sudo` command in a new tab (sudo's
             credential cache is per terminal) and notify me which tab waits
-            for my password. Never send text or keys to that pane.
-          - Get results back by teeing to a log and appending an exit line,
-            e.g. `bash -c 'cmd 2>&1 | tee /tmp/x.log; echo EXIT ''${PIPESTATUS[0]} >> /tmp/x.log'`,
-            then wait on that line in a background Bash command.
+            for my password. Never send text or keys to that tab.
+          - Get results back with `rex wait <block> -s <session>` in a background
+            Bash command (it exits with the command's own status), then
+            `rex capture -b <block> -s <session> --trim`. `-b` only finds blocks
+            of your own session unless you pass `-s`. If a wait was cut off
+            (suspend, lost connection), wait again; `rex block call -b <block>
+            -s <session> process` has `last_exit`.
         '';
         settings = {
           # No Co-Authored-By trailers or session links in commits and PRs
