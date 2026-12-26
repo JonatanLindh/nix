@@ -57,6 +57,7 @@ MOVIES = [
     (5, "Salt and Static", 2026, {}),
     (6, "The Long Weekend After the End of Everything", 2023, {}),
     (7, "Lanterns", 2025, {"hasFile": True}),
+    (8, "Velvet Comet", 2026, {"isAvailable": False, "inCinemas": at(days=8), "digitalRelease": None}),
 ]
 SERIES = [
     # id, title, seasons as (number, here, out, total)
@@ -64,6 +65,7 @@ SERIES = [
     (2, "Kitchen Table Physics", [(1, 10, 10, 10), (2, 4, 4, 10)]),
     (3, "The Understudies", [(1, 0, 6, 6)]),
     (4, "Harrow Lane", [(1, 5, 6, 6)]),
+    (5, "Saltmarsh", [(1, 0, 0, 8)]),
 ]
 
 
@@ -240,6 +242,8 @@ def requests():
             request(10, "tv", 302, "Mum", at(days=3), seasons=[1, 2], tvdb=202),
             request(11, "tv", 304, "Grandpa", at(days=5), seasons=[1], tvdb=204),
             request(12, "movie", 198, "Ture", at(minutes=40)),
+            request(14, "movie", 108, "Mum", at(days=1)),
+            request(15, "tv", 305, "Ada", at(days=2), seasons=[1], tvdb=205),
             request(13, "movie", 197, "Ture", at(days=2), status=3, media=1),
         ]
     }

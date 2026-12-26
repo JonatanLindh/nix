@@ -146,11 +146,17 @@ fn status(progress: &Progress, now: Timestamp) -> (IconData, Tone, String) {
     match progress {
         Progress::WaitingForApproval => (icons::CLOCK, Tone::Quiet, "Waiting for approval".to_owned()),
         Progress::Declined => (icons::X, Tone::Quiet, "Not this time".to_owned()),
-        Progress::NotOut(None) => (icons::CALENDAR_CLOCK, Tone::Quiet, "Not out yet".to_owned()),
-        Progress::NotOut(Some(at)) => (
+        Progress::NotOut => (icons::CALENDAR_CLOCK, Tone::Quiet, "Not out yet".to_owned()),
+        Progress::InCinemas => (icons::CALENDAR_CLOCK, Tone::Quiet, "Only in cinemas so far".to_owned()),
+        Progress::OutAtHome(at) => (
             icons::CALENDAR_CLOCK,
             Tone::Quiet,
-            format!("Not out yet: comes {}", words::date(*at, now)),
+            format!("Out to stream or buy {}", words::date(*at, now)),
+        ),
+        Progress::FirstEpisode(at) => (
+            icons::CALENDAR_CLOCK,
+            Tone::Quiet,
+            format!("First episode {}", words::date(*at, now)),
         ),
         Progress::Searching => (icons::SEARCH, Tone::Accent, "Looking for it".to_owned()),
         Progress::NotFound => (

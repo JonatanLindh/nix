@@ -31,8 +31,14 @@ pub struct Request {
 pub enum Progress {
     WaitingForApproval,
     Declined,
-    /// Not out yet, and when it will be if that's known
-    NotOut(Option<Timestamp>),
+    /// Not out yet, and no telling when
+    NotOut,
+    /// A film that's in cinemas, with no date for when it can be had at home
+    InCinemas,
+    /// When a film can be streamed or bought
+    OutAtHome(Timestamp),
+    /// When a show, or the seasons asked for, starts
+    FirstEpisode(Timestamp),
     Searching,
     /// Out for a day or more, and nothing found
     NotFound,
@@ -171,7 +177,11 @@ fn movie(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) 
     if movie.has_file || available(request) {
         Progress::Ready
     } else if !movie.is_available {
-        Progress::NotOut(downloads::released(movie).filter(|at| *at > now))
+        match downloads::released(movie).filter(|at| *at > now) {
+            Some(at) => Progress::OutAtHome(at),
+            None if movie.in_cinemas.is_some_and(|at| at <= now) => Progress::InCinemas,
+            None => Progress::NotOut,
+        }
     } else {
         searching(request.created_at.max(downloads::released(movie)), now)
     }
@@ -215,7 +225,7 @@ fn show(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) -
     } else if out == 0 {
         // Nothing aired, or Sonarr is still reading up on it
         if next.is_some() || to_come && aired.is_none() {
-            Progress::NotOut(next)
+            next.map_or(Progress::NotOut, Progress::FirstEpisode)
         } else {
             searching(request.created_at, now)
         }
@@ -369,7 +379,16 @@ mod tests {
                 film(json!({ "isAvailable": false, "digitalRelease": "2027-02-01T00:00:00Z" })),
                 json!([])
             ),
-            Progress::NotOut(Some("2027-02-01T00:00:00Z".parse().unwrap()))
+            Progress::OutAtHome("2027-02-01T00:00:00Z".parse().unwrap())
+        );
+        let in_cinemas = |at: &str| film(json!({ "isAvailable": false, "inCinemas": at }));
+        assert_eq!(
+            progress(in_cinemas("2026-12-18T00:00:00Z"), json!([])),
+            Progress::InCinemas
+        );
+        assert_eq!(
+            progress(in_cinemas("2027-05-07T00:00:00Z"), json!([])),
+            Progress::NotOut
         );
         assert_eq!(
             progress(film(json!({})), queue("downloading")),
@@ -448,7 +467,7 @@ mod tests {
         );
 
         let unaired = json!([season(1, 0, 0, 8), season(2, 0, 0, 0)]);
-        assert_eq!(show_progress(unaired, json!([])), (Progress::NotOut(Some(next)), None));
+        assert_eq!(show_progress(unaired, json!([])), (Progress::FirstEpisode(next), None));
     }
 
     #[test]

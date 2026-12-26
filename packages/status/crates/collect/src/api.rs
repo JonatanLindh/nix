@@ -208,6 +208,8 @@ pub mod arr {
         #[serde(deserialize_with = "or_default")]
         pub is_available: bool,
         #[serde(deserialize_with = "time")]
+        pub in_cinemas: Option<Timestamp>,
+        #[serde(deserialize_with = "time")]
         pub digital_release: Option<Timestamp>,
         #[serde(deserialize_with = "time")]
         pub physical_release: Option<Timestamp>,
