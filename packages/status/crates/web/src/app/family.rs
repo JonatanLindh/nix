@@ -3,7 +3,7 @@
 use collect::{
     Part, Snapshot, User,
     raw::Service,
-    requests::{Details, Progress, Recent, Removable, Request, Season},
+    requests::{Details, Progress, Recent, Removable, Request, Season, split_upcoming},
 };
 use jiff::Timestamp;
 use topcoat::{
@@ -27,34 +27,38 @@ pub async fn requests_and_recent(
     user: Option<&User>,
     now: Timestamp,
 ) -> Result<impl View> {
-    let requests = &snapshot.requests;
+    let (upcoming, requests) = split_upcoming(&snapshot.requests);
     let under_way = requests.iter().filter(|r| !r.progress.is_done()).count();
     Ok(view! {
         <div class=(COLUMNS)>
-            card(
-                symbol: icons::INBOX,
-                title: "Requests",
-                count: (under_way > 0).then_some(under_way),
-                if snapshot.is_stale(Service::Seerr) {
-                    <p class="border-b border-line px-5 py-3 text-sm text-warn">
-                        "New requests can't be seen right now. These are from before."
-                    </p>
-                }
-                if requests.is_empty() {
-                    empty(
-                        symbol: icons::INBOX,
-                        text: "Nothing on its way. Request something and follow it here."
+            <div class="min-w-0 space-y-5">
+                card(
+                    symbol: icons::INBOX,
+                    title: "Requests",
+                    count: (under_way > 0).then_some(under_way),
+                    if snapshot.is_stale(Service::Seerr) {
+                        <p class="border-b border-line px-5 py-3 text-sm text-warn">
+                            "New requests can't be seen right now. These are from before."
+                        </p>
+                    }
+                    if requests.is_empty() {
+                        empty(
+                            symbol: icons::INBOX,
+                            text: "Nothing on its way. Request something and follow it here."
+                        )
+                    } else {
+                        timeline(requests: requests, user: user, now: now)
+                    }
+                )
+                if !upcoming.is_empty() {
+                    card(
+                        symbol: icons::CALENDAR_CLOCK,
+                        title: "Not out yet",
+                        count: Some(upcoming.len()),
+                        timeline(requests: upcoming, user: user, now: now)
                     )
-                } else {
-                    <ol
-                        class="relative py-2 before:absolute before:inset-y-0 before:left-[33px] before:w-px before:bg-line-strong"
-                    >
-                        for request in requests {
-                            request_row(request: request, user: user, now: now)
-                        }
-                    </ol>
                 }
-            )
+            </div>
             card(
                 symbol: icons::SPARKLES,
                 title: "Recently added",
@@ -74,6 +78,19 @@ pub async fn requests_and_recent(
                 }
             )
         </div>
+    })
+}
+
+#[component]
+async fn timeline(cx: &Cx, requests: Vec<&Request>, user: Option<&User>, now: Timestamp) -> Result<impl View> {
+    Ok(view! {
+        <ol
+            class="relative py-2 before:absolute before:inset-y-0 before:left-[33px] before:w-px before:bg-line-strong"
+        >
+            for request in requests {
+                request_row(request: request, user: user, now: now)
+            }
+        </ol>
     })
 }
 

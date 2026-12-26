@@ -124,6 +124,30 @@ impl Progress {
     }
 }
 
+/// Splits off what isn't out yet, the soonest first.
+pub fn split_upcoming(requests: &[Request]) -> (Vec<&Request>, Vec<&Request>) {
+    let (mut upcoming, others): (Vec<_>, Vec<_>) = requests.iter().partition(|r| {
+        matches!(
+            r.progress,
+            Progress::NotOut | Progress::InCinemas | Progress::OutAtHome(_) | Progress::FirstEpisode(_)
+        )
+    });
+    // Without a date, what's in cinemas is closest, and then what gets there first
+    upcoming.sort_by_key(|r| {
+        let cinemas = match r.details {
+            Details::Film { cinemas, .. } => cinemas,
+            _ => None,
+        };
+        match r.progress {
+            Progress::OutAtHome(at) | Progress::FirstEpisode(at) => (0, Some(at)),
+            Progress::InCinemas => (1, cinemas),
+            _ if cinemas.is_some() => (2, cinemas),
+            _ => (3, None),
+        }
+    });
+    (upcoming, others)
+}
+
 /// A film or a season's episodes that were just added to the library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recent {
@@ -646,6 +670,34 @@ mod tests {
         // But not when it only just came out
         let film = json!([{ "id": 5, "tmdbId": 11, "isAvailable": true, "digitalRelease": "2026-12-26T00:00:00Z" }]);
         assert_eq!(one(&raw(request, film, json!([]))).progress, Progress::Searching);
+    }
+
+    #[test]
+    fn the_soonest_first() {
+        let request = |id: i64, progress: Progress, cinemas: Option<&str>| {
+            let mut request = one(&raw(movie_request(1, 2), json!([]), json!([])));
+            (request.id, request.progress) = (id, progress);
+            request.details = Details::Film {
+                cinemas: cinemas.map(|at| at.parse().unwrap()),
+                home: None,
+                searched: None,
+            };
+            request
+        };
+        let at = |date: &str| date.parse().unwrap();
+        let all = [
+            request(1, Progress::NotOut, None),
+            request(2, Progress::Searching, None),
+            request(3, Progress::NotOut, Some("2027-05-07T00:00:00Z")),
+            request(4, Progress::InCinemas, Some("2026-12-18T00:00:00Z")),
+            request(5, Progress::OutAtHome(at("2027-02-01T00:00:00Z")), None),
+            request(6, Progress::FirstEpisode(at("2026-12-28T00:00:00Z")), None),
+            request(7, Progress::InCinemas, Some("2026-11-18T00:00:00Z")),
+        ];
+        let (upcoming, others) = split_upcoming(&all);
+        let ids = |requests: &[&Request]| requests.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&upcoming), [6, 5, 7, 4, 3, 1]);
+        assert_eq!(ids(&others), [2]);
     }
 
     #[test]
