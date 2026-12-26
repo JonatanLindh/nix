@@ -572,6 +572,22 @@ in
                         [ -z "$id" ] || tofu import -input=false -no-color "$address" "$id"
                       done
                     '';
+                    # Torrents of an indexer with a seeding time of its own (a
+                    # private tracker's rule) go to qBittorrent or wait for it,
+                    # never to Decypharr, which doesn't seed by it. Not in
+                    # _tofu.nix: these indexers are Prowlarr's to make, and it
+                    # keeps this setting. One it adds later gets it at the next
+                    # start.
+                    keepToQbittorrent = app: ''
+                      client=$(${api app "v3" "downloadclient"} | jq '.[] | select(.name == "qBittorrent") | .id')
+                      ${api app "v3" "indexer"} | jq -c --argjson client "$client" '.[]
+                        | select(any(.fields[]; (.name | startswith("seedCriteria.") and endswith("eedTime")) and (.value // 0) > 0))
+                        | select(.downloadClientId != $client)
+                        | .downloadClientId = $client' | while IFS= read -r indexer; do
+                        id=$(jq .id <<< "$indexer")
+                        ${api app "v3" "indexer/$id?forceSave=true"} -X PUT --json @- -o /dev/null <<< "$indexer"
+                      done
+                    '';
                   in
                   ''
                     for app in ${lib.concatStringsSep " " arrApps} jackett; do
@@ -597,6 +613,12 @@ in
                     ${adopt "radarr" "movies"}
                     ${adoptIndexers}
                     tofu apply -input=false -auto-approve -no-color
+                    ${lib.optionalString withVpn (
+                      lib.concatMapStrings keepToQbittorrent [
+                        "sonarr"
+                        "radarr"
+                      ]
+                    )}
                   '';
               };
 
