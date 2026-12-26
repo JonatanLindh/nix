@@ -208,9 +208,11 @@ def movie_history(query):
 def jellyfin_items(query):
     """What there is, or with a user, what they watched. It doesn't have Harrow Lane."""
     who, state = query.get("userId", [None])[0], query.get("filters", [None])[0]
+    # As Jellyfin does with films in a collection, unless told not to
+    grouped = (2, 7) if query.get("collapseBoxSetItems") != ["false"] else ()
     if not who:
         shows = [{"Id": f"show{i}", "Type": "Series", "ProviderIds": {"Tvdb": str(200 + i)}} for i, *_ in SERIES if i != 4]
-        return {"Items": shows + [{"Id": f"film{i}", "Type": "Movie", "ProviderIds": {"Tmdb": str(100 + i)}} for i, *_ in MOVIES]}
+        return {"Items": shows + [{"Id": f"film{i}", "Type": "Movie", "ProviderIds": {"Tmdb": str(100 + i)}} for i, *_ in MOVIES if i not in grouped]}
 
     def episode(show, season, ago):
         return {"Id": "x", "Type": "Episode", "SeriesId": f"show{show}", "ParentIndexNumber": season, "UserData": {"LastPlayedDate": ago}}

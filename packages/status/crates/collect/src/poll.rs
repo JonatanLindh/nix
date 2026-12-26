@@ -442,7 +442,9 @@ async fn files(
 }
 
 async fn watching(api: &Api) -> Result<Watching, String> {
-    const ITEMS: &str = "/Items?recursive=true&enableImages=false&enableTotalRecordCount=false";
+    // Films in a collection are otherwise hidden behind it
+    const ITEMS: &str =
+        "/Items?recursive=true&collapseBoxSetItems=false&enableImages=false&enableTotalRecordCount=false";
     let library: jellyfin::Items = api
         .get(&format!("{ITEMS}&includeItemTypes=Movie,Series&fields=ProviderIds"))
         .await?;
