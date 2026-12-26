@@ -19,11 +19,35 @@ pub struct BluetoothPanel {
     scan: Option<Scan>,
     connecting: HashSet<Address>,
     pairing: HashSet<Address>,
+    /// What the switch was last set to, shown until the adapter gets there (or fails to).
+    switching: Option<bool>,
 }
 
 impl BluetoothPanel {
     pub fn new() -> Self {
-        Self { host: Host::new(Kind::Bluetooth, Side::Right), state: None, scan: None, connecting: HashSet::new(), pairing: HashSet::new() }
+        Self { host: Host::new(Kind::Bluetooth, Side::Right), state: None, scan: None, connecting: HashSet::new(), pairing: HashSet::new(), switching: None }
+    }
+
+    pub fn set_state(&mut self, state: Option<bluetooth::State>) {
+        if state.as_ref().map(|s| s.powered) == self.switching {
+            self.switching = None;
+        }
+        self.state = state;
+    }
+
+    fn switch(&mut self, on: bool) {
+        // One change at a time: a press while it switches would race it.
+        if self.switching.is_some() {
+            return;
+        }
+        self.switching = Some(on);
+        let action = async move {
+            if bluetooth::set_powered(on).await.is_ok() {
+                // The new state is on its way; don't show the old one in between.
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        };
+        self.after(action, |s| s.switching = None);
     }
 
     fn toggle_scan(&mut self) {
@@ -80,11 +104,12 @@ pub fn view(s: &BluetoothPanel, _: &mut rune::Cx<BluetoothPanel>) -> El {
     panel::surface(&s.host, |blur| {
         let mut header = ui::header("Bluetooth");
         if let Some(state) = &s.state {
-            let on = state.powered;
-            header = header.child(ui::switch("bluetooth", on, move |_: &mut BluetoothPanel| crate::runtime::detach(bluetooth::set_powered(!on))));
+            let on = s.switching.unwrap_or(state.powered);
+            header = header.child(ui::switch("bluetooth", on, move |s: &mut BluetoothPanel| s.switch(!on)));
         }
         let body = match &s.state {
             Some(state) if state.powered => body(s, state),
+            Some(_) if s.switching == Some(true) => ui::empty("Switching on…"),
             Some(_) => ui::empty("Bluetooth is off"),
             None => ui::empty("No Bluetooth adapter"),
         };

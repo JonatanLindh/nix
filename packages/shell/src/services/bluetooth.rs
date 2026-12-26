@@ -1,6 +1,7 @@
 //! The default Bluetooth adapter, via bluer: whether it's on, its devices (for the bar's icon and
 //! BtPanel.qml), and the actions on them.
 
+use std::io::Write;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -173,11 +174,41 @@ where
         .map_err(|e| eprintln!("bluetooth: {what}: {e}"))
 }
 
-pub async fn set_powered(on: bool) {
-    let _ = logged("switching", async {
-        adapter().await?.set_powered(on).await
+/// How long switching on keeps trying: once unblocked, the adapter takes a moment to be usable.
+const POWER_ON: Duration = Duration::from_secs(3);
+
+/// Switches the adapter on or off. While rfkill blocks Bluetooth, BlueZ refuses to switch it on
+/// (blueman's applet blocks it when it finds the adapter off at login, and systemd restores the
+/// block at boot), so switching on lifts the block first.
+pub async fn set_powered(on: bool) -> std::result::Result<(), ()> {
+    if on && let Err(e) = tokio::task::spawn_blocking(unblock).await.unwrap_or_else(|e| Err(e.into())) {
+        eprintln!("bluetooth: unblocking: {e}");
+    }
+    let deadline = tokio::time::Instant::now() + if on { POWER_ON } else { Duration::ZERO };
+    logged("switching", async {
+        loop {
+            let result = async { adapter().await?.set_powered(on).await }.await;
+            if result.is_ok() || tokio::time::Instant::now() >= deadline {
+                return result;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     })
-    .await;
+    .await
+}
+
+/// Lifts rfkill's soft block from every Bluetooth adapter; nothing changes if there is none.
+/// logind gives the user at the machine access to the device.
+fn unblock() -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open("/dev/rfkill")?.write_all(&unblock_event())
+}
+
+/// The kernel's `struct rfkill_event` (linux/rfkill.h): the switch's index (unused here), type,
+/// operation, soft block and hard block.
+fn unblock_event() -> [u8; 8] {
+    const TYPE_BLUETOOTH: u8 = 2;
+    const OP_CHANGE_ALL: u8 = 3;
+    [0, 0, 0, 0, TYPE_BLUETOOTH, OP_CHANGE_ALL, 0, 0]
 }
 
 pub async fn connect(address: Address) -> std::result::Result<(), ()> {

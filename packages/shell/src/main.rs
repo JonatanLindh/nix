@@ -136,7 +136,7 @@ fn main() {
         runtime::forward(services::bluetooth::watch(), |state| {
             let for_panels = state.clone();
             screens::set("bluetooth", |s| &s.bar, move |b: &mut Bar| b.bluetooth = state.clone());
-            screens::set("bluetooth", |s| &s.panels.bluetooth, move |p: &mut BluetoothPanel| p.state = for_panels.clone());
+            screens::set("bluetooth", |s| &s.panels.bluetooth, move |p: &mut BluetoothPanel| p.set_state(for_panels.clone()));
         });
         services::agents::start(|state| {
             lock::info(|i| i.agents = state.needs_you());
