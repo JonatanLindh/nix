@@ -52,6 +52,7 @@
     audiobookshelf = "desktop";
     seerr = "desktop";
     readmeabook = "desktop";
+    status = "desktop";
   };
 
   den.schema.host =

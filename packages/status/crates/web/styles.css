@@ -1,0 +1,111 @@
+@import "tailwindcss" source(none);
+@source "./src/**/*.rs";
+
+/* Dark first; light where the device asks for it. */
+:root {
+  color-scheme: dark;
+  --canvas: #0a0a0a;
+  --panel: #141414;
+  --raised: #1c1c1c;
+  --line: #262626;
+  --line-strong: #333333;
+  --ink: #f5f5f5;
+  --muted: #a3a3a3;
+  --faint: #7a7a7a;
+  --accent: #5e54d6;
+  --accent-ink: #ffffff;
+  --accent-text: #a8a2f8;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --canvas: #f5f5f5;
+    --panel: #ffffff;
+    --raised: #f2f2f2;
+    --line: #e5e5e5;
+    --line-strong: #d4d4d4;
+    --ink: #0a0a0a;
+    --muted: #525252;
+    --faint: #6e6e6e;
+    --accent: #5750d0;
+    --accent-ink: #ffffff;
+    --accent-text: #4f46c8;
+    --ok: #15803d;
+    --warn: #a35a00;
+    --bad: #be123c;
+  }
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-text: var(--accent-text);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent-text;
+  }
+  summary {
+    list-style: none;
+    cursor: pointer;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  details[open] > summary .fold {
+    transform: rotate(90deg);
+  }
+}
+
+/* The open folder tab: it covers the panel's top border below it, and its feet
+   curve out into that border. Each foot is the outside of a quarter circle,
+   as wide as the curve and the border it continues. */
+@utility tab-open {
+  @apply relative border border-b-0 border-line-strong bg-panel;
+  --curve: 8px;
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: calc(var(--curve) + 1px);
+    height: calc(var(--curve) + 1px);
+    background: radial-gradient(
+      circle at var(--side) 0,
+      transparent calc(var(--curve) - 0.25px),
+      var(--line-strong) calc(var(--curve) + 0.25px) calc(var(--curve) + 0.75px),
+      var(--panel) calc(var(--curve) + 1.25px)
+    );
+  }
+  &::before {
+    --side: 0;
+    right: 100%;
+  }
+  &::after {
+    --side: 100%;
+    left: 100%;
+  }
+}

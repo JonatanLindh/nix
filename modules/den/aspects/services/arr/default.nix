@@ -889,6 +889,9 @@ in
                   now=$(date +%s)
                   last=$(ip netns exec ${vpnNs.name} wg show wg-${vpnNs.name} latest-handshakes | cut -f2)
                   switched=$(cat $state/switched)
+                  # For services/status, which can't look inside the namespace
+                  echo "''${last:-0} ''${endpoints[$(cat $state/index)]}" > $state/status.new
+                  mv $state/status.new $state/status
                   # Healthy, or given time since the last move (or start)
                   if [ $((now - ''${last:-0})) -lt 300 ] || [ $((now - switched)) -lt 300 ]; then
                     exit 0

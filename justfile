@@ -69,6 +69,15 @@ arr-keys-import:
     done
     import jackett "$(sudo python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("APIKey") or "")' /var/lib/jackett/.config/Jackett/ServerConfig.json 2>/dev/null || true)"
 
+# Put Seerr's API key (in Seerr: Settings → General) into secrets/arr.yaml, for the requests on the status pages (services/status)
+seerr-key-set:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    read -rsp "Seerr's API key: " key && echo
+    [ -n "$key" ] || { echo "nothing entered, nothing changed"; exit 1; }
+    sops set secrets/arr.yaml '["seerr-api-key"]' "$(python3 -c 'import json, sys; print(json.dumps(sys.stdin.read().strip()))' <<< "$key")"
+    echo "seerr-api-key set"
+
 # Write Jackett's indexers into secrets/arr.yaml's jackett-indexers (services/arr); none ({}) before Jackett has any
 arr-jackett-export:
     #!/usr/bin/env bash
