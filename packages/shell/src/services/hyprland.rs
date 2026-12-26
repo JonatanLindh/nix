@@ -33,10 +33,11 @@ pub struct Monitor {
 }
 
 fn workspace_id<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<i32, D::Error> {
-    Ok(WorkspaceRef::deserialize(d)?.id)
+    // 0 is no workspace: the bar then goes by the workspaces on the monitor.
+    Ok(WorkspaceRef::deserialize(d)?.id.unwrap_or(0))
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub id: i32,
     pub name: String,
@@ -44,9 +45,26 @@ pub struct Workspace {
     pub windows: u32,
 }
 
+/// Since Hyprland 0.57 a special workspace has no `id`, only a name.
 #[derive(Deserialize)]
 struct WorkspaceRef {
-    id: i32,
+    id: Option<i32>,
+}
+
+/// A workspace as Hyprland lists it. The bar only shows those with an id.
+#[derive(Deserialize)]
+struct Listed {
+    id: Option<i32>,
+    name: String,
+    monitor: Option<String>,
+    windows: u32,
+}
+
+/// The listed workspaces the bar knows, leaving out the special ones.
+fn numbered(listed: Vec<Listed>) -> Vec<Workspace> {
+    (listed.into_iter())
+        .filter_map(|w| Some(Workspace { id: w.id?, name: w.name, monitor: w.monitor.unwrap_or_default(), windows: w.windows }))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -130,8 +148,8 @@ fn handle(state: &mut State, line: &str) -> Result<bool> {
         "urgent" => {
             let address = format!("0x{data}");
             let clients: Vec<Client> = query("j/clients")?;
-            if let Some(c) = clients.iter().find(|c| c.address == address) {
-                state.urgent.insert(c.workspace.id);
+            if let Some(id) = clients.iter().find(|c| c.address == address).and_then(|c| c.workspace.id) {
+                state.urgent.insert(id);
             }
             true
         }
@@ -151,7 +169,7 @@ fn handle(state: &mut State, line: &str) -> Result<bool> {
 
 fn refresh(state: &mut State) -> Result {
     state.monitors = query("j/monitors")?;
-    state.workspaces = query("j/workspaces")?;
+    state.workspaces = numbered(query("j/workspaces")?);
     Ok(())
 }
 
@@ -241,6 +259,18 @@ mod tests {
 
     fn ws(id: i32, monitor: &str) -> Workspace {
         Workspace { id, name: id.to_string(), monitor: monitor.into(), windows: 1 }
+    }
+
+    /// Hyprland 0.57's answers while a special workspace exists, which has no id.
+    #[test]
+    fn special_workspaces_have_no_id() {
+        let listed = r#"[{"address": "2", "id": 2, "type": "normal", "name": "2", "monitor": "DP-1", "windows": 1},
+            {"address": "special:x", "type": "special", "name": "special:x", "monitor": "DP-1", "windows": 1}]"#;
+        assert_eq!(numbered(serde_json::from_str(listed).unwrap()), [Workspace { id: 2, name: "2".into(), monitor: "DP-1".into(), windows: 1 }]);
+        let client: Client = serde_json::from_str(r#"{"address": "0x1", "workspace": {"type": "special", "name": "special:x"}}"#).unwrap();
+        assert_eq!(client.workspace.id, None);
+        let monitor = r#"{"name": "DP-1", "focused": true, "activeWorkspace": {"id": 2, "name": "2"}, "specialWorkspace": {"name": "special:x"}}"#;
+        assert_eq!(serde_json::from_str::<Monitor>(monitor).unwrap().active_workspace, 2);
     }
 
     #[test]
