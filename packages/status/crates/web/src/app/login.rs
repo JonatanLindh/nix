@@ -76,7 +76,7 @@ pub async fn login(cx: &Cx) -> Result<impl View> {
                         class=(field)
                     >
                 </label>
-                <button class=(topcoat::view::class!(BUTTON_MAIN, "w-full py-2"))>
+                <button class=(topcoat::view::class!(BUTTON_MAIN, "w-full"))>
                     "Log in"
                 </button>
             </div>

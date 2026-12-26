@@ -110,7 +110,11 @@ async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                         </a>
                         <nav class="ml-auto flex items-center gap-2">
                             if let Some(user) = user {
-                                <form method="post" action=(href!(login::log_out))>
+                                <form
+                                    method="post"
+                                    action=(href!(login::log_out))
+                                    class="flex"
+                                >
                                     <button
                                         class=(BUTTON)
                                         title=(format!("Log out {}", user.name))

@@ -225,6 +225,7 @@ pub fn free(disk: &collect::raw::Disk) -> String {
     format!("{} free of {}", words::bytes(disk.free), words::bytes(disk.total))
 }
 
+/// One height, whether there's text, an icon or a border.
 pub const BUTTON: &str =
-    "inline-flex items-center gap-2 rounded-md border border-line-strong bg-panel px-3 py-1.5 text-sm hover:bg-raised";
-pub const BUTTON_MAIN: &str = "inline-flex items-center justify-center gap-2 rounded-md bg-accent px-3.5 py-1.5 text-sm font-medium text-accent-ink hover:brightness-110";
+    "inline-flex h-9 items-center gap-2 rounded-md border border-line-strong bg-panel px-3 text-sm hover:bg-raised";
+pub const BUTTON_MAIN: &str = "inline-flex h-9 items-center justify-center gap-2 rounded-md bg-accent px-3.5 text-sm font-medium text-accent-ink hover:brightness-110";
