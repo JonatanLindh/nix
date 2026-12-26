@@ -36,7 +36,15 @@
             side by side (a build and `journalctl -f`); another session only for
             a different task or repo.
           - Never split, type into or close my panes, tabs or sessions: only what
-            you created. Close your tabs once nobody needs their output.
+            you created.
+          - Close your own tabs: a job's in the same command that reads its
+            result (`rex wait ...; rex capture ...; rex block close <block> -s
+            <session>`), a server's as soon as you've finished testing against
+            it. Before your final message, run `rex block list` (with `-s` for
+            a session elsewhere) and close every tab you created, unless it
+            failed and I should see it, it's still running or waits for my
+            password, or I asked for it to stay; then say which one is open
+            and why.
           - sudo: say in chat what you'll run as root and why, then run the
             whole root part as one `sudo` command in a new tab (sudo's
             credential cache is per terminal) and notify me which tab waits
