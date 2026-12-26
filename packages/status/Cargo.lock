@@ -1634,6 +1634,7 @@ dependencies = [
  "collect",
  "jiff",
  "serde",
+ "serde_json",
  "tokio",
  "topcoat",
 ]

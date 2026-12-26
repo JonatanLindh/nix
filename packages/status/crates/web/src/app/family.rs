@@ -10,6 +10,7 @@ use topcoat::{
     Result,
     context::{Cx, context},
     icon::{IconData, icon},
+    router::href,
     view::{View, attributes, class, component, view},
 };
 
@@ -25,6 +26,7 @@ pub async fn requests_and_recent(
     cx: &Cx,
     snapshot: &Snapshot,
     user: Option<&User>,
+    can_log_in: bool,
     now: Timestamp,
 ) -> Result<impl View> {
     let (upcoming, requests) = split_upcoming(&snapshot.requests);
@@ -39,6 +41,17 @@ pub async fn requests_and_recent(
                     if snapshot.is_stale(Service::Seerr) {
                         <p class="border-b border-line px-5 py-3 text-sm text-warn">
                             "New requests can't be seen right now. These are from before."
+                        </p>
+                    }
+                    if can_log_in && user.is_none() {
+                        <p class="border-b border-line px-5 py-3 text-sm text-muted">
+                            <a
+                                href=(href!(super::login::login))
+                                class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink"
+                            >
+                                "Log in"
+                            </a>
+                            " to cancel or remove what you asked for."
                         </p>
                     }
                     if requests.is_empty() {

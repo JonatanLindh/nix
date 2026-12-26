@@ -10,7 +10,7 @@
 # At https://status.<host>.<domain>, through services/proxy alone: its login
 # cookie needs HTTPS. It asks the services on this host that are enabled
 # (services/arr, services/jellyfin) with their API keys from sops; what it
-# knows is in memory. Of systemd it asks how their
+# knows is in memory, save for who's logged in (/var/lib/status). Of systemd it asks how their
 # units are, and of the VPN what vpn-watchdog last wrote.
 #
 # Whoever logs in with their Jellyfin account can cancel what they asked for,

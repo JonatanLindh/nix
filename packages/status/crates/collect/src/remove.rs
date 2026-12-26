@@ -9,7 +9,7 @@ use std::{fs, path::Path, time::Duration};
 
 use jiff::Timestamp;
 use reqwest::Method;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Whoever logged in, with their Jellyfin account.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct User {
     pub id: String,
     pub name: String,
@@ -568,7 +568,7 @@ impl Collector {
         let mut wishes = self.shared.raw.lock().unwrap().wishes.clone();
         change(&mut wishes);
         if let Some(path) = &self.shared.wishes {
-            write_wishes(path, &wishes).map_err(|e| format!("This page can't save it: {e}"))?;
+            write_whole(path, &wishes).map_err(|e| format!("This page can't save it: {e}"))?;
         }
         self.shared.update(|raw| raw.wishes = wishes);
         Ok(())
@@ -590,10 +590,10 @@ pub(crate) fn read_wishes(path: &Path) -> Vec<Wish> {
     })
 }
 
-fn write_wishes(path: &Path, wishes: &[Wish]) -> std::io::Result<()> {
-    // Whole or not at all
+/// As JSON: all of it, or the file stays as it was.
+pub fn write_whole<T: Serialize>(path: &Path, what: &T) -> std::io::Result<()> {
     let new = path.with_extension("new");
-    fs::write(&new, serde_json::to_vec_pretty(wishes)?)?;
+    fs::write(&new, serde_json::to_vec_pretty(what)?)?;
     fs::rename(new, path)
 }
 

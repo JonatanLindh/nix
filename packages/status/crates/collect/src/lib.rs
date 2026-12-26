@@ -25,6 +25,7 @@ mod system;
 pub use config::{Config, Removals};
 pub use poll::Collector;
 pub use posters::{Poster, PosterImage};
+pub use remove::write_whole;
 pub use remove::{Done, Part, Proposal, Refusal, Standing, User, Want};
 
 /// Everything the pages show, at one moment.

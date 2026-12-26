@@ -65,7 +65,7 @@ pub fn router(collector: Collector) -> Router {
     module_router!()
         .discover()
         .with(collector)
-        .with(Sessions::default())
+        .with(Sessions::load(std::env::var_os("STATE_DIRECTORY").map(Into::into)))
         .with(Failures::default())
         .with(Links {
             jellyfin: link("STATUS_JELLYFIN_LINK"),
@@ -128,7 +128,8 @@ async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                                     class=(BUTTON)
                                     title="Log in"
                                 >
-                                    icon(data: icons::LOG_IN, size: 15, label: "Log in")
+                                    icon(data: icons::LOG_IN, size: 15)
+                                    <span class="max-sm:sr-only">"Log in"</span>
                                 </a>
                             }
                             if let Some(jellyfin) = links.jellyfin {
@@ -216,6 +217,7 @@ pub async fn live_section(cx: &Cx, section: Section) -> Result<impl View> {
                         Section::Family => family::requests_and_recent(
                             snapshot: &snapshot,
                             user: user.as_ref(),
+                            can_log_in: collector.removals() != Removals::Off,
                             now: now
                         ),
                         Section::Overview => admin::overview_content(
