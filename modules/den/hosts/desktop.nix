@@ -59,6 +59,7 @@
       (<services/status> {
         disks.media = "/srv/storage/media";
         disks.system = "/";
+        removals = "on";
       })
     ];
 
