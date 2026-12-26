@@ -99,6 +99,14 @@ def movies():
     return [m for m in all_movies() if m["id"] not in GONE["movie"]]
 
 
+def film_file(i):
+    return {"id": i, "size": (20 + i * 9) * GB, "dateAdded": at(days=i * 12)} | quality("Bluray-2160p", "DV HDR10")
+
+
+def quality(name, dynamic_range=""):
+    return {"quality": {"quality": {"name": name}}, "mediaInfo": {"videoDynamicRangeType": dynamic_range}}
+
+
 def all_movies():
     return [
         {
@@ -112,6 +120,7 @@ def all_movies():
             "digitalRelease": at(days=60),
         }
         | more
+        | ({"movieFile": film_file(i)} if more.get("hasFile") else {})
         for i, title, year, more in MOVIES
     ]
 
@@ -131,6 +140,7 @@ def series():
                     "monitored": (i, n) not in UNMONITORED,
                     "statistics": {
                         "episodeFileCount": len(here(i, n, count)),
+                        "sizeOnDisk": len(here(i, n, count)) * 2 * GB,
                         "episodeCount": len(here(i, n, count)) if (i, n) in UNMONITORED else out,
                         "totalEpisodeCount": total,
                         "previousAiring": at(days=12),
@@ -169,7 +179,10 @@ def episodes(query):
 
 def episode_files(query):
     return [
-        {"id": e["episodeFileId"], "size": 2 * GB, "dateAdded": at(minutes=30)} for e in episodes(query) if e["episodeFileId"]
+        {"id": e["episodeFileId"], "seasonNumber": e["seasonNumber"], "size": 2 * GB, "dateAdded": at(days=e["seriesId"] * 5, minutes=30)}
+        | quality("WEBDL-1080p", "HDR10" if e["seasonNumber"] == 2 else "")
+        for e in episodes(query)
+        if e["episodeFileId"]
     ]
 
 
@@ -192,9 +205,27 @@ def movie_history(query):
     return [event("grabbed", q["downloadId"], None, q["indexer"]) for q in all_radarr_queue() if q["movieId"] == i]
 
 
+def jellyfin_items(query):
+    """What there is, or with a user, what they watched. It doesn't have Harrow Lane."""
+    who, state = query.get("userId", [None])[0], query.get("filters", [None])[0]
+    if not who:
+        shows = [{"Id": f"show{i}", "Type": "Series", "ProviderIds": {"Tvdb": str(200 + i)}} for i, *_ in SERIES if i != 4]
+        return {"Items": shows + [{"Id": f"film{i}", "Type": "Movie", "ProviderIds": {"Tmdb": str(100 + i)}} for i, *_ in MOVIES]}
+
+    def episode(show, season, ago):
+        return {"Id": "x", "Type": "Episode", "SeriesId": f"show{show}", "ParentIndexNumber": season, "UserData": {"LastPlayedDate": ago}}
+
+    watched = {
+        ("mum", "IsPlayed"): [episode(1, 1, at(days=40)), episode(2, 1, at(days=3)), episode(6, 1, at(days=400))],
+        ("mum", "IsResumable"): [{"Id": "film2", "Type": "Movie", "UserData": {"LastPlayedDate": at(minutes=5)}}],
+        (KID, "IsPlayed"): [episode(1, 1, at(days=9)), episode(1, 2, at(hours=2))],
+    }
+    return {"Items": watched.get((who, state), [])}
+
+
 def movie_files(query):
     i = int(query["movieId"][0])
-    return [{"id": i, "size": 30 * GB, "dateAdded": at(minutes=30)} for m in movies() if m["id"] == i and m.get("hasFile")]
+    return [film_file(i) for m in movies() if m["id"] == i and m.get("hasFile")]
 
 
 def indexers():
@@ -451,6 +482,8 @@ GET = {
     "/prowlarr/api/v1/health": list,
     "/qbittorrent/api/v2/torrents/info": torrents,
     "/jellyfin/Sessions": sessions,
+    "/jellyfin/Items": jellyfin_items,
+    "/jellyfin/Users": lambda: [{"Id": "mum", "Name": "Mum"}, {"Id": KID, "Name": "Ada"}],
     "/jellyfin/System/Logs": lambda: [{"Name": LOG, "DateCreated": at(minutes=40)}],
 }
 
@@ -470,7 +503,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.split("/")
         if url.path in GET:
             get, query = GET[url.path], parse_qs(url.query)
-            takes_query = get in (episodes, episode_files, series_history, movie_history, movie_files, torrents)
+            takes_query = get in (episodes, episode_files, series_history, movie_history, movie_files, jellyfin_items, torrents)
             return self.send(get(query) if takes_query else get())
         if url.path.startswith("/sonarr/api/v3/series/"):
             return self.send(next(s for s in series() if s["id"] == int(parts[-1])))

@@ -2,6 +2,8 @@
 //!
 //! Every field may be missing: a service's update shouldn't blank the page.
 
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer};
 
@@ -172,6 +174,7 @@ pub mod arr {
         pub id: i64,
         #[serde(deserialize_with = "or_default")]
         pub title: String,
+        pub year: Option<i64>,
         pub tvdb_id: Option<i64>,
         pub tmdb_id: Option<i64>,
         #[serde(deserialize_with = "time")]
@@ -198,6 +201,8 @@ pub mod arr {
         #[serde(deserialize_with = "time")]
         pub previous_airing: Option<Timestamp>,
         pub episode_file_count: i64,
+        #[serde(deserialize_with = "or_default")]
+        pub size_on_disk: i64,
         /// The monitored ones that have aired
         pub episode_count: i64,
         pub total_episode_count: i64,
@@ -213,6 +218,7 @@ pub mod arr {
         pub tmdb_id: Option<i64>,
         #[serde(deserialize_with = "or_default")]
         pub has_file: bool,
+        pub movie_file: Option<MediaFile>,
         #[serde(deserialize_with = "or_default")]
         pub is_available: bool,
         #[serde(deserialize_with = "time")]
@@ -265,8 +271,19 @@ pub mod arr {
     pub struct MediaFile {
         pub id: i64,
         pub size: i64,
+        /// None for a film's
+        pub season_number: Option<i64>,
         #[serde(deserialize_with = "time")]
         pub date_added: Option<Timestamp>,
+        pub quality: Option<Quality>,
+        pub media_info: Option<MediaInfo>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct MediaInfo {
+        /// "DV HDR10"; empty for SDR
+        pub video_dynamic_range_type: Option<String>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
@@ -374,6 +391,12 @@ pub mod jellyfin {
         #[serde(rename = "Type", deserialize_with = "or_default")]
         pub kind: String,
         pub series_name: Option<String>,
+        pub series_id: Option<String>,
+        /// "Tvdb", "Tmdb", "Imdb"
+        #[serde(deserialize_with = "or_default")]
+        pub provider_ids: HashMap<String, String>,
+        /// Whoever's was asked for
+        pub user_data: Option<UserData>,
         pub parent_index_number: Option<i64>,
         pub index_number: Option<i64>,
         pub production_year: Option<i64>,
@@ -382,6 +405,27 @@ pub mod jellyfin {
         pub run_time_ticks: Option<i64>,
         #[serde(deserialize_with = "or_default")]
         pub media_streams: Vec<MediaStream>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "PascalCase")]
+    pub struct UserData {
+        #[serde(deserialize_with = "time")]
+        pub last_played_date: Option<Timestamp>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "PascalCase")]
+    pub struct Items {
+        #[serde(deserialize_with = "or_default")]
+        pub items: Vec<Item>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "PascalCase")]
+    pub struct User {
+        pub id: String,
+        pub name: String,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

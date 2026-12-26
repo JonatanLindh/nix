@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use collect::{Collector, Poster, Removals};
+use collect::{
+    Collector, Poster, Removals,
+    storage::{Only, Sort},
+};
 use jiff::Timestamp;
 use topcoat::{
     Result,
@@ -179,6 +182,7 @@ pub enum Section {
     Overview,
     Streams,
     Downloads,
+    Storage(Only, Sort),
     Health,
 }
 
@@ -227,6 +231,13 @@ pub async fn live_section(cx: &Cx, section: Section) -> Result<impl View> {
                         Section::Streams => admin::streams::content(snapshot: &snapshot),
                         Section::Downloads => admin::downloads::content(
                             snapshot: &snapshot,
+                            now: now
+                        ),
+                        Section::Storage(only, sort) => admin::storage::content(
+                            snapshot: &snapshot,
+                            only: only,
+                            sort: sort,
+                            can_remove: collector.removals() != Removals::Off,
                             now: now
                         ),
                         Section::Health => admin::health::content(snapshot: &snapshot),

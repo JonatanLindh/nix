@@ -5,7 +5,7 @@ use std::{
     future::Future,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use futures_util::{StreamExt, future::join_all};
@@ -20,7 +20,7 @@ use crate::{
     config::{Config, Removals},
     http::{Api, explain},
     posters::{Poster, PosterImage, Posters},
-    raw::{Indexers, Library, Raw, arr, jellyfin, prowlarr, qbittorrent, seerr},
+    raw::{Indexers, Library, Raw, Watching, arr, jellyfin, prowlarr, qbittorrent, seerr},
     remove::User,
     streams, system,
 };
@@ -31,6 +31,8 @@ const FAST: Duration = Duration::from_secs(5);
 const SOON: Duration = Duration::from_secs(15);
 /// Libraries and health; and everything while nobody is.
 const SLOW: Duration = Duration::from_secs(60);
+/// Who watched what: a long list, and nobody waits for it.
+const WATCHED: Duration = Duration::from_secs(10 * 60);
 const RECENT: SignedDuration = SignedDuration::from_hours(24 * 14);
 /// A transcode's log starts with its command; the rest is progress.
 const LOG_START: usize = 512 * 1024;
@@ -89,6 +91,7 @@ impl Collector {
         raw.prowlarr.used = prowlarr.is_some();
         raw.torrents.used = qbittorrent.is_some();
         raw.sessions.used = jellyfin.is_some();
+        raw.watching.used = jellyfin.is_some();
         raw.system.used = true;
 
         let wishes = config.state.as_ref().map(|dir| dir.join("wishes.json"));
@@ -138,11 +141,19 @@ impl Collector {
                     });
                 }
             });
+            let known = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             every(&shared, SLOW, move |shared| {
-                let api = api.clone();
+                let (api, known) = (api.clone(), known.clone());
                 async move {
                     let answer = library(&api, "series", "&includeEpisode=true").await;
-                    shared.update(|raw| raw.sonarr.update(answer));
+                    let files = match &answer {
+                        Ok(library) => Some(files(&api, &library.items, &mut *known.lock().await).await),
+                        Err(_) => None,
+                    };
+                    shared.update(|raw| {
+                        raw.sonarr.update(answer);
+                        raw.sonarr_files = files.unwrap_or_else(|| std::mem::take(&mut raw.sonarr_files));
+                    });
                 }
             });
         }
@@ -188,6 +199,20 @@ impl Collector {
             });
         }
         if let Some(api) = jellyfin {
+            let last = Arc::new(Mutex::new(None::<Instant>));
+            let watching_api = api.clone();
+            every(&shared, SLOW, move |shared| {
+                let (api, last) = (watching_api.clone(), last.clone());
+                async move {
+                    if last.lock().unwrap().is_some_and(|at| at.elapsed() < WATCHED) {
+                        return;
+                    }
+                    let answer = watching(&api).await;
+                    // What failed is tried again sooner
+                    *last.lock().unwrap() = answer.is_ok().then(Instant::now);
+                    shared.update(|raw| raw.watching.update(answer));
+                }
+            });
             let logs = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
             every(&shared, FAST, move |shared| {
                 let (api, logs) = (api.clone(), logs.clone());
@@ -385,6 +410,59 @@ async fn library<T: serde::de::DeserializeOwned>(api: &Api, items: &str, include
         items: items?,
         imports: imports?,
         health: health?,
+    })
+}
+
+/// Each show's files, asked for again when their number or size changed.
+/// `known` keeps those of last time, with what they were of.
+async fn files(
+    api: &Api,
+    series: &[arr::Series],
+    known: &mut HashMap<i64, ((i64, i64), Vec<arr::MediaFile>)>,
+) -> HashMap<i64, Vec<arr::MediaFile>> {
+    let size = |s: &arr::Series| {
+        let seasons = s.seasons.iter().map(|s| &s.statistics);
+        seasons.fold((0, 0), |(files, size), s| {
+            (files + s.episode_file_count, size + s.size_on_disk)
+        })
+    };
+    known.retain(|id, _| series.iter().any(|s| s.id == *id));
+    let changed = series
+        .iter()
+        .filter(|s| size(s).0 > 0 && known.get(&s.id).is_none_or(|k| k.0 != size(s)));
+    let changed: Vec<_> = changed.collect();
+    for some in changed.chunks(4) {
+        let found = join_all(some.iter().map(|s| async move {
+            let files = api.get(&format!("/api/v3/episodefile?seriesId={}", s.id)).await;
+            Some((s.id, (size(s), files.ok()?)))
+        }));
+        known.extend(found.await.into_iter().flatten());
+    }
+    known.iter().map(|(id, (_, files))| (*id, files.clone())).collect()
+}
+
+async fn watching(api: &Api) -> Result<Watching, String> {
+    const ITEMS: &str = "/Items?recursive=true&enableImages=false&enableTotalRecordCount=false";
+    let library: jellyfin::Items = api
+        .get(&format!("{ITEMS}&includeItemTypes=Movie,Series&fields=ProviderIds"))
+        .await?;
+    let users: Vec<jellyfin::User> = api.get("/Users").await?;
+    let mut people = Vec::new();
+    for user in users {
+        let mut items = Vec::new();
+        // To the end, and what they're in the middle of
+        for filter in ["IsPlayed", "IsResumable"] {
+            let path = format!(
+                "{ITEMS}&includeItemTypes=Movie,Episode&filters={filter}&userId={}",
+                user.id
+            );
+            items.extend(api.get::<jellyfin::Items>(&path).await?.items);
+        }
+        people.push((user.name, items));
+    }
+    Ok(Watching {
+        library: library.items,
+        people,
     })
 }
 

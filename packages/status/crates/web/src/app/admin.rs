@@ -1,6 +1,6 @@
 //! The pages of whoever looks after the server, as tabs on one panel.
 
-use collect::{Snapshot, health::Attention, requests::Wished};
+use collect::{Snapshot, Subject, health::Attention, requests::Wished};
 use jiff::Timestamp;
 use topcoat::{
     Result,
@@ -19,6 +19,7 @@ use crate::{
 
 pub mod downloads;
 pub mod health;
+pub mod storage;
 pub mod streams;
 
 #[layout]
@@ -47,6 +48,12 @@ async fn tabs(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                     symbol: icons::DOWNLOAD,
                     title: "Downloads",
                     open: path == "/admin/downloads"
+                )
+                tab(
+                    href: "/admin/storage",
+                    symbol: icons::HARD_DRIVE,
+                    title: "Storage",
+                    open: path == "/admin/storage"
                 )
                 tab(
                     href: "/admin/health",
@@ -202,7 +209,7 @@ async fn wish_row(cx: &Cx, wish: &Wished, now: Timestamp) -> Result<impl View> {
                 </p>
             </div>
             <a
-                href=(removal::address(wish.request, wish.part))
+                href=(removal::address(Subject::Request(wish.request), wish.part))
                 class=(class!(BUTTON, "shrink-0"))
             >
                 "Look at it"

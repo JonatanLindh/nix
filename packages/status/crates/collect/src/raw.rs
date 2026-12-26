@@ -79,6 +79,8 @@ pub struct Raw {
     /// Monitored, aired and without a file; asked for along with the queue
     pub sonarr_missing: Vec<arr::Episode>,
     pub sonarr: Answer<Library<arr::Series>>,
+    /// By series
+    pub sonarr_files: HashMap<i64, Vec<arr::MediaFile>>,
     pub radarr_queue: Answer<Vec<arr::Queued>>,
     /// Monitored and without a file, out or not
     pub radarr_missing: Vec<arr::Movie>,
@@ -89,6 +91,7 @@ pub struct Raw {
     /// Whether a session's video is being tone mapped, by session id, from
     /// its ffmpeg command; none where that couldn't be told
     pub tonemaps: HashMap<String, Option<bool>>,
+    pub watching: Answer<Watching>,
     pub system: Answer<System>,
     /// What people asked to have deleted, from this app's own file
     pub wishes: Vec<Wish>,
@@ -102,6 +105,15 @@ pub struct Wish {
     pub season: Option<i64>,
     pub by: String,
     pub at: Timestamp,
+}
+
+/// Who watched what, from Jellyfin.
+#[derive(Debug, Clone, Default)]
+pub struct Watching {
+    /// Every film and show there
+    pub library: Vec<jellyfin::Item>,
+    /// By name: the films and episodes they watched, or started to
+    pub people: Vec<(String, Vec<jellyfin::Item>)>,
 }
 
 #[derive(Debug, Clone)]

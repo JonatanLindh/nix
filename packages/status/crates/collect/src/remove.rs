@@ -23,6 +23,7 @@ use crate::{
     },
     removal::{self, Facts, Fate, Item, Kind, Leaving, Plan, Sweep},
     requests::{is_same_series, title},
+    storage,
 };
 
 /// Whoever logged in, with their Jellyfin account.
@@ -45,7 +46,16 @@ impl User {
     }
 }
 
-/// What of a request: a season, or all there is of a film.
+/// What to remove, or to remove a part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    /// What someone asked for, by Seerr's id
+    Request(i64),
+    /// What's in the library, asked for or not, by Sonarr's or Radarr's id
+    Title(storage::Kind, i64),
+}
+
+/// What of it: a season, or all there is of a film.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     All,
@@ -89,15 +99,16 @@ pub enum Standing {
 /// What removing it would do.
 #[derive(Debug, Clone)]
 pub struct Proposal {
-    pub request: i64,
+    pub subject: Subject,
     pub part: Part,
     pub title: String,
     /// "Season 2"; empty for a film
     pub subtitle: String,
-    pub by: Option<String>,
     pub standing: Standing,
     pub plan: Plan,
-    /// Who else asked for the same
+    /// Some episodes of it aren't here, or aren't out
+    pub is_partial: bool,
+    /// Who asked for the same; not whoever's request it is
     pub others: Vec<String>,
     /// It was already asked to be deleted
     pub wished: bool,
@@ -138,19 +149,56 @@ impl From<String> for Refusal {
     }
 }
 
-/// Where the show or film is, with all of it as Sonarr or Radarr has it.
+/// A show or a film as Sonarr or Radarr has it.
+enum Entry {
+    Series(Box<arr::Series>),
+    Movie(Box<arr::Movie>),
+}
+
+impl Entry {
+    fn title(&self) -> &str {
+        match self {
+            Self::Series(series) => &series.title,
+            Self::Movie(movie) => &movie.title,
+        }
+    }
+
+    fn is_asked_for_by(&self, request: &Request) -> bool {
+        match self {
+            Self::Series(series) => request.kind == "tv" && is_same_series(series, request),
+            Self::Movie(movie) => request.kind != "tv" && is_same_movie(movie, request),
+        }
+    }
+}
+
+fn is_same_movie(movie: &arr::Movie, request: &Request) -> bool {
+    movie.tmdb_id.is_some_and(|id| id > 0) && movie.tmdb_id == request.media.tmdb_id
+}
+
+/// Seerr's states of a request
+const PENDING: i64 = 1;
+const DECLINED: i64 = 3;
+
+/// Where the show or film is, with all there is to know of it.
 struct Found {
     app: &'static str,
     api: Api,
     id: i64,
+    entry: Entry,
     facts: Facts,
 }
 
 struct Looked {
-    request: Request,
+    title: String,
+    /// Those this is part of, which go with the last of it
+    requests: Vec<Request>,
     found: Option<Found>,
     /// Other requests for the show or film, declined ones aside
     others: Vec<Request>,
+}
+
+fn has_season(request: &Request, number: i64) -> bool {
+    request.seasons.iter().any(|s| s.season_number == number)
 }
 
 fn used<'a>(api: &'a Option<Api>, name: &str) -> Result<&'a Api, String> {
@@ -168,27 +216,30 @@ impl Collector {
     }
 
     /// What removing this would do, for whoever may.
-    pub async fn propose(&self, user: &User, request: i64, part: Part) -> Result<Proposal, Refusal> {
-        let looked = self.look(user, request, part).await?;
-        Ok(self.proposal(&looked, part))
+    pub async fn propose(&self, user: &User, subject: Subject, part: Part) -> Result<Proposal, Refusal> {
+        let looked = self.look(user, subject, part).await?;
+        Ok(self.proposal(&looked, subject, part))
     }
 
-    pub async fn remove(&self, user: &User, request: i64, part: Part, want: Want) -> Result<Done, Refusal> {
+    pub async fn remove(&self, user: &User, subject: Subject, part: Part, want: Want) -> Result<Done, Refusal> {
         let _one = self.shared.removing.lock().await;
         if want == Want::Keep {
-            if !user.admin {
+            let (Subject::Request(request), true) = (subject, user.admin) else {
                 return Err(Refusal::NotAllowed);
-            }
+            };
             self.wish(|wishes| wishes.retain(|w| (w.request, w.season) != (request, part.season())))?;
             return Ok(Done::Kept);
         }
-        let looked = self.look(user, request, part).await?;
-        let proposal = self.proposal(&looked, part);
+        let looked = self.look(user, subject, part).await?;
+        let proposal = self.proposal(&looked, subject, part);
         match (want, proposal.standing) {
             (Want::Cancel, Standing::Asked | Standing::OnItsWay) | (Want::Ask | Want::Delete, Standing::Here) => {}
             _ => return Err(Refusal::Changed),
         }
         if want == Want::Ask {
+            let Subject::Request(request) = subject else {
+                return Err(Refusal::NotAllowed);
+            };
             let wish = Wish {
                 request,
                 season: part.season(),
@@ -223,18 +274,31 @@ impl Collector {
             println!("removal: failed: {error}");
         }
         done?;
-        self.wish(|wishes| wishes.retain(|w| (w.request, w.season) != (request, part.season())))?;
+        let is_done = |w: &Wish| w.season == part.season() && looked.requests.iter().any(|r| r.id == w.request);
+        self.wish(|wishes| wishes.retain(|w| !is_done(w)))?;
         Ok(Done::Removed)
     }
 
-    async fn look(&self, user: &User, id: i64, part: Part) -> Result<Looked, Refusal> {
+    async fn look(&self, user: &User, subject: Subject, part: Part) -> Result<Looked, Refusal> {
         if self.shared.removals == Removals::Off {
             return Err(Refusal::NotFound);
         }
-        let apis = &self.shared.apis;
-        let seerr = used(&apis.seerr, "Seerr")?;
+        match subject {
+            Subject::Request(id) => self.look_at_request(user, id, part).await,
+            Subject::Title(..) if !user.admin => Err(Refusal::NotAllowed),
+            Subject::Title(kind, id) => self.look_at_title(kind, id, part).await,
+        }
+    }
+
+    async fn requests(&self) -> Result<Vec<Request>, Refusal> {
+        let seerr = used(&self.shared.apis.seerr, "Seerr")?;
         let all: seerr::Page = ask("Seerr", seerr, "/api/v1/request?take=1000&sort=added").await?;
-        let (mut this, others): (Vec<_>, Vec<_>) = all.results.into_iter().partition(|r| r.id == id);
+        Ok(all.results)
+    }
+
+    async fn look_at_request(&self, user: &User, id: i64, part: Part) -> Result<Looked, Refusal> {
+        let all = self.requests().await?;
+        let (mut this, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|r| r.id == id);
         let request = this.pop().ok_or(Refusal::NotFound)?;
         let owner = request
             .requested_by
@@ -243,7 +307,6 @@ impl Collector {
         if !user.may_remove(owner) {
             return Err(Refusal::NotAllowed);
         }
-        const DECLINED: i64 = 3;
         if request.status == DECLINED {
             return Err(Refusal::NotFound);
         }
@@ -251,32 +314,71 @@ impl Collector {
             .into_iter()
             .filter(|r| r.kind == request.kind && r.media.tmdb_id == request.media.tmdb_id && r.status != DECLINED);
         let others = others.collect();
-        const PENDING: i64 = 1;
         let found = if request.status == PENDING {
             None
         } else if request.kind == "tv" {
-            self.look_in_sonarr(&request, part).await?
+            self.look_in_sonarr(|s| is_same_series(s, &request), request.created_at, part)
+                .await?
         } else {
-            self.look_in_radarr(&request).await?
+            self.look_in_radarr(|m| is_same_movie(m, &request), request.created_at)
+                .await?
         };
         // By season if there are any to go by, and all of it if not
         let season = part.season();
-        let has_season = season.is_some_and(|n| request.seasons.iter().any(|s| s.season_number == n));
         if found.is_some() && request.kind == "tv" {
-            if !has_season {
+            if !season.is_some_and(|n| has_season(&request, n)) {
                 return Err(Refusal::NotFound);
             }
         } else if season.is_some() {
             return Err(Refusal::Changed);
         }
-        Ok(Looked { request, found, others })
+        Ok(Looked {
+            title: title(&self.shared.raw.lock().unwrap(), &request),
+            requests: vec![request],
+            found,
+            others,
+        })
     }
 
-    async fn look_in_sonarr(&self, request: &Request, part: Part) -> Result<Option<Found>, Refusal> {
+    async fn look_at_title(&self, kind: storage::Kind, id: i64, part: Part) -> Result<Looked, Refusal> {
+        let found = match (kind, part) {
+            (storage::Kind::Show, Part::Season(_)) => self.look_in_sonarr(|s| s.id == id, None, part).await?,
+            (storage::Kind::Film, Part::All) => self.look_in_radarr(|m| m.id == id, None).await?,
+            _ => None,
+        };
+        let found = found.ok_or(Refusal::NotFound)?;
+        let facts = &found.facts;
+        if !facts.items.iter().any(|i| i.season == facts.season && i.file.is_some()) {
+            return Err(Refusal::NotFound);
+        }
+        let mut all = if self.shared.apis.seerr.is_some() {
+            self.requests().await?
+        } else {
+            Vec::new()
+        };
+        all.retain(|r| r.status != DECLINED && found.entry.is_asked_for_by(r));
+        // One that's waiting for approval is for getting it again
+        let (requests, others) = all
+            .into_iter()
+            .partition(|r| r.status != PENDING && part.season().is_none_or(|n| has_season(r, n)));
+        Ok(Looked {
+            title: found.entry.title().to_owned(),
+            requests,
+            found: Some(found),
+            others,
+        })
+    }
+
+    async fn look_in_sonarr(
+        &self,
+        is_it: impl Fn(&arr::Series) -> bool,
+        asked: Option<Timestamp>,
+        part: Part,
+    ) -> Result<Option<Found>, Refusal> {
         const APP: &str = "Sonarr";
         let api = used(&self.shared.apis.sonarr, APP)?;
         let series: Vec<arr::Series> = ask(APP, api, "/api/v3/series").await?;
-        let Some(series) = series.iter().find(|s| is_same_series(s, request)) else {
+        let Some(series) = series.into_iter().find(is_it) else {
             return Ok(None);
         };
         let id = series.id;
@@ -296,23 +398,23 @@ impl Collector {
             app: APP,
             api: api.clone(),
             id,
-            facts: Facts {
-                asked: request.created_at,
-                ..facts
-            },
+            entry: Entry::Series(Box::new(series)),
+            facts: Facts { asked, ..facts },
         }))
     }
 
-    async fn look_in_radarr(&self, request: &Request) -> Result<Option<Found>, Refusal> {
+    async fn look_in_radarr(
+        &self,
+        is_it: impl Fn(&arr::Movie) -> bool,
+        asked: Option<Timestamp>,
+    ) -> Result<Option<Found>, Refusal> {
         const APP: &str = "Radarr";
         let api = used(&self.shared.apis.radarr, APP)?;
         let movies: Vec<arr::Movie> = ask(APP, api, "/api/v3/movie").await?;
-        let movie = movies
-            .iter()
-            .find(|m| m.tmdb_id.is_some() && m.tmdb_id == request.media.tmdb_id);
-        let Some(id) = movie.map(|m| m.id) else {
+        let Some(movie) = movies.into_iter().find(is_it) else {
             return Ok(None);
         };
+        let id = movie.id;
         let (files, events) = tokio::try_join!(
             async { ask::<Vec<arr::MediaFile>>(APP, api, &format!("/api/v3/moviefile?movieId={id}")).await },
             async { ask(APP, api, &format!("/api/v3/history/movie?movieId={id}")).await },
@@ -328,11 +430,12 @@ impl Collector {
             app: APP,
             api: api.clone(),
             id,
+            entry: Entry::Movie(Box::new(movie)),
             facts: Facts {
                 items: vec![item],
                 files,
                 events,
-                asked: request.created_at,
+                asked,
                 ..facts
             },
         }))
@@ -364,11 +467,12 @@ impl Collector {
         })
     }
 
-    fn proposal(&self, looked: &Looked, part: Part) -> Proposal {
-        let request = &looked.request;
+    fn proposal(&self, looked: &Looked, subject: Subject, part: Part) -> Proposal {
+        let is_title = matches!(subject, Subject::Title(..));
         let standing = match &looked.found {
             None => Standing::Asked,
-            Some(found) if removal::is_done(&found.facts) => Standing::Here,
+            // Of the library, whatever is here goes
+            Some(found) if is_title || removal::is_done(&found.facts) => Standing::Here,
             Some(_) => Standing::OnItsWay,
         };
         let kind = if standing == Standing::Here {
@@ -380,44 +484,46 @@ impl Collector {
             let name = r.requested_by.as_ref().and_then(crate::requests::name);
             name.unwrap_or_else(|| "Someone".to_owned())
         };
-        let same = |r: &&Request| {
-            looked.found.is_some()
-                && part
-                    .season()
-                    .is_none_or(|n| r.seasons.iter().any(|s| s.season_number == n))
-        };
+        let same = |r: &&Request| looked.found.is_some() && part.season().is_none_or(|n| has_season(r, n));
+        let askers = if is_title { &looked.requests } else { &looked.others };
         let raw = self.shared.raw.lock().unwrap();
+        let mut wishes = raw.wishes.iter();
         Proposal {
-            request: request.id,
+            subject,
             part,
-            title: title(&raw, request),
+            title: looked.title.clone(),
             subtitle: part.season().map(season_name).unwrap_or_default(),
-            by: request.requested_by.as_ref().and_then(crate::requests::name),
             standing,
             plan: looked
                 .found
                 .as_ref()
                 .map(|f| removal::plan(&f.facts, kind))
                 .unwrap_or_default(),
-            others: looked.others.iter().filter(same).map(name).collect(),
-            wished: raw
-                .wishes
-                .iter()
-                .any(|w| (w.request, w.season) == (request.id, part.season())),
+            is_partial: looked.found.as_ref().is_some_and(|f| {
+                let mut items = f.facts.items.iter().filter(|i| i.season == f.facts.season);
+                items.any(|i| i.file.is_none())
+            }),
+            others: askers.iter().filter(same).map(name).collect(),
+            wished: wishes.any(|w| Subject::Request(w.request) == subject && w.season == part.season()),
         }
     }
 
     async fn carry_out(&self, looked: &Looked, proposal: &Proposal) -> Result<(), String> {
-        let seerr = used(&self.shared.apis.seerr, "Seerr")?;
-        let forget_request = async || {
-            let path = format!("/api/v1/request/{}", looked.request.id);
-            let deleted = seerr.send(Method::DELETE, &path, None).await;
-            deleted.map_err(|e| format!("Seerr {e}"))
+        let forget_requests = async |is_over: &(dyn Fn(&Request) -> bool + Sync)| {
+            for request in looked.requests.iter().filter(|r| is_over(r)) {
+                let seerr = used(&self.shared.apis.seerr, "Seerr")?;
+                let path = format!("/api/v1/request/{}", request.id);
+                let deleted = seerr.send(Method::DELETE, &path, None).await;
+                deleted.map_err(|e| format!("Seerr {e}"))?;
+            }
+            Ok(())
         };
         let Some(found) = &looked.found else {
-            return forget_request().await;
+            return forget_requests(&|_| true).await;
         };
-        let Found { app, api, id, facts } = found;
+        let Found {
+            app, api, id, facts, ..
+        } = found;
         let plan = &proposal.plan;
         let change = async |method: Method, path: String, body: Option<Value>| {
             let sent = api.send(method, &path, body.as_ref()).await;
@@ -472,7 +578,7 @@ impl Collector {
                 None,
             )
             .await?;
-            return forget_request().await;
+            return forget_requests(&|_| true).await;
         };
         if !plan.files.is_empty() {
             let body = json!({ "episodeFileIds": plan.files });
@@ -485,14 +591,13 @@ impl Collector {
         }
         // Seerr can't take a season out of a request: it goes with the last
         left.extend(facts.items.iter().filter(|i| stays(i)).map(|i| i.season));
-        let seasons = looked.request.seasons.iter().map(|s| s.season_number);
-        if !seasons
-            .filter(|n| *n != number || plan.kept > 0)
-            .any(|n| left.contains(&n))
-        {
-            forget_request().await?;
-        }
-        Ok(())
+        forget_requests(&|request| {
+            let seasons = request.seasons.iter().map(|s| s.season_number);
+            !seasons
+                .filter(|n| *n != number || plan.kept > 0)
+                .any(|n| left.contains(&n))
+        })
+        .await
     }
 
     async fn let_go(&self, torrent: &Leaving) -> Result<(), String> {
@@ -608,8 +713,8 @@ fn describe(user: &User, proposal: &Proposal, want: Want, only_list: bool) {
         ""
     };
     println!(
-        "removal{how}: {} wants to {want:?} {title} {subtitle} (request {})",
-        user.name, proposal.request
+        "removal{how}: {} wants to {want:?} {title} {subtitle} ({:?})",
+        user.name, proposal.subject
     );
     println!(
         "removal{how}: files to delete: {:?}; {} from before stay; queue entries to forget: {:?}, to remove: {:?}",

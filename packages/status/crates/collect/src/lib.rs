@@ -19,6 +19,7 @@ pub mod raw;
 pub mod removal;
 mod remove;
 pub mod requests;
+pub mod storage;
 pub mod streams;
 mod system;
 
@@ -26,7 +27,7 @@ pub use config::{Config, Removals};
 pub use poll::Collector;
 pub use posters::{Poster, PosterImage};
 pub use remove::write_whole;
-pub use remove::{Done, Part, Proposal, Refusal, Standing, User, Want};
+pub use remove::{Done, Part, Proposal, Refusal, Standing, Subject, User, Want};
 
 /// Everything the pages show, at one moment.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -45,6 +46,7 @@ pub struct Snapshot {
     pub wishes: Vec<requests::Wished>,
     /// Torrents that go once they've seeded
     pub outgoing: Vec<removal::Outgoing>,
+    pub storage: storage::Storage,
     /// The services whose last answer was an error: what's shown of them is
     /// from before.
     pub stale: Vec<raw::Service>,
@@ -70,6 +72,7 @@ impl Snapshot {
             health,
             wishes: requests::wishes(raw),
             outgoing: removal::outgoing(&raw.torrents.data, now),
+            storage: storage::storage(raw),
             stale: raw.stale(),
         }
     }

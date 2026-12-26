@@ -419,6 +419,7 @@ mod tests {
             id,
             size: 9 * GB,
             date_added: "2026-12-26T12:00:00Z".parse().ok(),
+            ..MediaFile::default()
         };
         let grab = |episode, hash| event("grabbed", episode, hash, Some(indexer), "2026-12-26T11:00:00Z");
         let import = |episode, hash| event("downloadFolderImported", episode, hash, None, "2026-12-26T12:00:00Z");

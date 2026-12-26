@@ -1,7 +1,7 @@
 # status
 
 The home server's status pages: `/` shows the family how requests are going,
-`/admin` shows streams, downloads and health to a Jellyfin administrator.
+`/admin` shows streams, downloads, storage and health to a Jellyfin administrator.
 `modules/den/aspects/services/status.nix` runs it.
 
 - `crates/collect` asks the services and works out what to show. It knows

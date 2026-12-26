@@ -1,7 +1,7 @@
 //! The family's page: what was asked for, and what's new.
 
 use collect::{
-    Part, Snapshot, User,
+    Part, Snapshot, Subject, User,
     raw::Service,
     requests::{Details, Progress, Recent, Removable, Request, Season, split_upcoming},
 };
@@ -250,7 +250,7 @@ async fn remove_link(
         if let Some(text) = text {
             <p class="mt-1 text-sm">
                 <a
-                    href=(removal::address(request, part))
+                    href=(removal::address(Subject::Request(request), part))
                     class="text-muted underline decoration-line-strong underline-offset-4 hover:text-ink hover:decoration-ink"
                 >
                     (text)

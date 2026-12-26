@@ -2,8 +2,9 @@
 //! to do it.
 
 use collect::{
-    Collector, Done, Part, Proposal, Refusal, Removals, Standing, User, Want,
+    Collector, Done, Part, Proposal, Refusal, Removals, Standing, Subject, User, Want,
     removal::{Fate, Leaving},
+    storage::Kind,
 };
 use serde::Deserialize;
 use topcoat::{
@@ -13,7 +14,7 @@ use topcoat::{
     router::{
         content::Form,
         error::{RouterErrorExt, SeeOther, see_other},
-        href, page, path_param, query_params, route,
+        page, path_param, query_params, route,
     },
     view::{View, class, component, view},
 };
@@ -27,12 +28,36 @@ use crate::{
 path_param!(request);
 path_param!(part);
 
-pub fn address(request: i64, part: Part) -> String {
-    format!("/request/{request}/{part}")
+pub fn address(subject: Subject, part: Part) -> String {
+    match subject {
+        Subject::Request(id) => format!("/request/{id}/{part}"),
+        Subject::Title(Kind::Show, id) => format!("/storage/show/{id}/{part}"),
+        Subject::Title(Kind::Film, id) => format!("/storage/film/{id}/{part}"),
+    }
 }
 
-fn wanted(cx: &Cx) -> Option<(i64, Part)> {
-    Some((request(cx).parse().ok()?, Part::parse(part(cx))?))
+/// Where people came from.
+fn back(subject: Subject) -> &'static str {
+    match subject {
+        Subject::Request(_) => "/",
+        Subject::Title(..) => super::admin::storage::PAGE,
+    }
+}
+
+fn requested(cx: &Cx) -> Option<(Subject, Part)> {
+    Some((Subject::Request(request(cx).parse().ok()?), Part::parse(part(cx))?))
+}
+
+fn stored(cx: &Cx) -> Option<(Subject, Part)> {
+    let kind = match super::kind(cx) {
+        "show" => Kind::Show,
+        "film" => Kind::Film,
+        _ => return None,
+    };
+    Some((
+        Subject::Title(kind, super::id(cx).parse().ok()?),
+        Part::parse(part(cx))?,
+    ))
 }
 
 #[query_params(error = bad_request)]
@@ -58,7 +83,19 @@ fn explain(refusal: &Refusal) -> String {
 #[page("/request/{request}/{part}")]
 async fn removal(cx: &Cx) -> Result<impl View> {
     let user = auth::require_user(cx).await?;
-    let (request, part) = wanted(cx).ok_or_not_found()?;
+    let (subject, part) = requested(cx).ok_or_not_found()?;
+    Ok(view! { looked_at(user: &user, subject: subject, part: part) })
+}
+
+#[page("/storage/{kind}/{id}/{part}")]
+async fn removal_of_title(cx: &Cx) -> Result<impl View> {
+    let user = auth::require_admin(cx).await?;
+    let (subject, part) = stored(cx).ok_or_not_found()?;
+    Ok(view! { looked_at(user: &user, subject: subject, part: part) })
+}
+
+#[component]
+async fn looked_at(cx: &Cx, user: &User, subject: Subject, part: Part) -> Result<impl View> {
     let query = query_params::<Query>(cx)?;
     let done = match query.done.as_deref() {
         Some("removed") => Some("It's gone. What still has to seed goes by itself later."),
@@ -71,7 +108,7 @@ async fn removal(cx: &Cx) -> Result<impl View> {
     };
     let proposal = match done {
         Some(_) => None,
-        None => Some(context::<Collector>(cx).propose(&user, request, part).await),
+        None => Some(context::<Collector>(cx).propose(user, subject, part).await),
     };
     let error = query.error.as_deref().map(|error| match error {
         "changed" => explain(&Refusal::Changed),
@@ -87,13 +124,13 @@ async fn removal(cx: &Cx) -> Result<impl View> {
                 match proposal {
                     None => {
                         <p role="status">(done.unwrap_or_default())</p>
-                        <a href=(href!(super::home)) class=(BUTTON)>"Back"</a>
+                        <a href=(back(subject)) class=(BUTTON)>"Back"</a>
                     }
                     Some(Err(refusal)) => {
                         <p>(explain(&refusal))</p>
-                        <a href=(href!(super::home)) class=(BUTTON)>"Back"</a>
+                        <a href=(back(subject)) class=(BUTTON)>"Back"</a>
                     }
-                    Some(Ok(proposal)) => proposed(proposal: &proposal, user: &user),
+                    Some(Ok(proposal)) => proposed(proposal: &proposal, user: user),
                 }
             </div>
         </div>
@@ -111,6 +148,8 @@ fn consequences(proposal: &Proposal) -> Vec<String> {
     }
     if proposal.standing == Standing::OnItsWay {
         lines.push("It's no longer looked for or downloaded.".to_owned());
+    } else if proposal.is_partial {
+        lines.push("The rest of the season isn't fetched any more, nor any episode still to come.".to_owned());
     }
     match plan.files.len() {
         0 => {}
@@ -185,12 +224,12 @@ async fn proposed(cx: &Cx, proposal: &Proposal, user: &User) -> Result<impl View
         </h1>
         if let Some(blocked) = blocked {
             <p class="text-warn">(blocked)</p>
-            <a href=(href!(super::home)) class=(BUTTON)>"Back"</a>
+            <a href=(back(proposal.subject)) class=(BUTTON)>"Back"</a>
         } else if proposal.wished && !user.admin {
             <p>
                 "You've asked to have it deleted. Whoever looks after the server takes a look first."
             </p>
-            <a href=(href!(super::home)) class=(BUTTON)>"Back"</a>
+            <a href=(back(proposal.subject)) class=(BUTTON)>"Back"</a>
         } else {
             if is_here && !user.admin {
                 <p>
@@ -204,7 +243,12 @@ async fn proposed(cx: &Cx, proposal: &Proposal, user: &User) -> Result<impl View
                 </ul>
             }
             if is_here && !others.is_empty() {
-                <p class="text-warn">(format!("Also asked for by {others}."))</p>
+                <p class="text-warn">
+                    (match proposal.subject {
+                        Subject::Request(_) => format!("Also asked for by {others}."),
+                        Subject::Title(..) => format!("Asked for by {others}."),
+                    })
+                </p>
             }
             if user.admin && !proposal.plan.torrents.is_empty() {
                 <div class="space-y-3 border-t border-line pt-4">
@@ -225,7 +269,7 @@ async fn proposed(cx: &Cx, proposal: &Proposal, user: &User) -> Result<impl View
             }
             <form
                 method="post"
-                action=(address(proposal.request, proposal.part))
+                action=(address(proposal.subject, proposal.part))
                 class="flex flex-wrap gap-2"
             >
                 <button name="want" value=(want) class=(class!(BUTTON_MAIN))>
@@ -234,7 +278,7 @@ async fn proposed(cx: &Cx, proposal: &Proposal, user: &User) -> Result<impl View
                 if user.admin && proposal.wished {
                     <button name="want" value="keep" class=(BUTTON)>"Keep it"</button>
                 }
-                <a href=(href!(super::home)) class=(BUTTON)>"Back"</a>
+                <a href=(back(proposal.subject)) class=(BUTTON)>"Back"</a>
             </form>
         }
     })
@@ -243,7 +287,18 @@ async fn proposed(cx: &Cx, proposal: &Proposal, user: &User) -> Result<impl View
 #[route(POST "/request/{request}/{part}")]
 async fn remove(cx: &Cx, Form(input): Form<Input>) -> Result<SeeOther> {
     let user = auth::require_user(cx).await?;
-    let (request, part) = wanted(cx).ok_or_not_found()?;
+    let (subject, part) = requested(cx).ok_or_not_found()?;
+    carry_out(cx, &user, subject, part, &input).await
+}
+
+#[route(POST "/storage/{kind}/{id}/{part}")]
+async fn remove_title(cx: &Cx, Form(input): Form<Input>) -> Result<SeeOther> {
+    let user = auth::require_admin(cx).await?;
+    let (subject, part) = stored(cx).ok_or_not_found()?;
+    carry_out(cx, &user, subject, part, &input).await
+}
+
+async fn carry_out(cx: &Cx, user: &User, subject: Subject, part: Part, input: &Input) -> Result<SeeOther> {
     let want = match input.want.as_str() {
         "cancel" => Some(Want::Cancel),
         "ask" => Some(Want::Ask),
@@ -252,7 +307,7 @@ async fn remove(cx: &Cx, Form(input): Form<Input>) -> Result<SeeOther> {
         _ => None,
     };
     let want = want.ok_or_bad_request("cancel, ask, delete or keep")?;
-    let result = match context::<Collector>(cx).remove(&user, request, part, want).await {
+    let result = match context::<Collector>(cx).remove(user, subject, part, want).await {
         Ok(Done::Listed) => "done=listed",
         Ok(Done::Removed) => "done=removed",
         Ok(Done::Asked) => "done=asked",
@@ -261,5 +316,5 @@ async fn remove(cx: &Cx, Form(input): Form<Input>) -> Result<SeeOther> {
         Err(Refusal::NotAllowed) => "error=refused",
         Err(Refusal::Failed(_)) => "error=failed",
     };
-    Ok(see_other(format!("{}?{result}", address(request, part))))
+    Ok(see_other(format!("{}?{result}", address(subject, part))))
 }

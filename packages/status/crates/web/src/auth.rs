@@ -112,8 +112,8 @@ pub async fn require_user(cx: &Cx) -> Result<User> {
 }
 
 /// For every admin page, first: anyone else goes to the login.
-pub async fn require_admin(cx: &Cx) -> Result<()> {
-    let admin = is_admin(cx).await?.then_some(());
+pub async fn require_admin(cx: &Cx) -> Result<User> {
+    let admin = user(cx).await?.filter(|user| user.admin);
     Ok(admin.ok_or_redirect(href!(crate::app::login::login).resolve(cx))?)
 }
 
