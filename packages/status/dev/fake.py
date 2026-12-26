@@ -112,6 +112,20 @@ def series():
     ]
 
 
+def missing_tv():
+    """Searched for, with only the first episodes found (see the queue)."""
+    return {
+        "records": [
+            {"seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": at(days=12), "lastSearchTime": at(hours=2)}
+            for n in range(1, 7)
+        ]
+    }
+
+
+def missing_movies():
+    return {"records": [m for m in movies() if not m.get("hasFile")]}
+
+
 def queued(i, release, size, done, **more):
     return {
         "id": i,
@@ -290,10 +304,12 @@ GET = {
     "/seerr/api/v1/request": requests,
     "/sonarr/api/v3/queue": sonarr_queue,
     "/sonarr/api/v3/series": series,
+    "/sonarr/api/v3/wanted/missing": missing_tv,
     "/sonarr/api/v3/history/since": imports_tv,
     "/sonarr/api/v3/health": list,
     "/radarr/api/v3/queue": radarr_queue,
     "/radarr/api/v3/movie": movies,
+    "/radarr/api/v3/wanted/missing": missing_movies,
     "/radarr/api/v3/history/since": imports_movies,
     "/radarr/api/v3/health": lambda: [{"type": "warning", "message": "Indexers unavailable due to failures: Old Harbour"}],
     "/prowlarr/api/v1/indexer": lambda: [

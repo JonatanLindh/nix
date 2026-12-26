@@ -103,16 +103,7 @@ pub async fn content(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -> Result<imp
         }
         if !snapshot.missing.is_empty() {
             <section class="border-t border-line p-5">
-                heading(
-                    symbol: icons::SEARCH_X,
-                    title: "Wanted, but not found",
-                    count: Some(snapshot.missing.len())
-                )
-                <ul class="space-y-2">
-                    for missing in snapshot.missing.iter().take(50) {
-                        missing_row(missing: missing, now: now)
-                    }
-                </ul>
+                missing_list(snapshot: snapshot, now: now, most: 50)
             </section>
         }
     })
@@ -183,28 +174,42 @@ async fn file_row(cx: &Cx, file: &File) -> Result<impl View> {
     })
 }
 
+/// The first `most` of what's missing; for the overview too.
+#[component]
+pub async fn missing_list(cx: &Cx, snapshot: &Snapshot, now: Timestamp, most: usize) -> Result<impl View> {
+    Ok(view! {
+        heading(
+            symbol: icons::SEARCH_X,
+            title: "Wanted, but not found",
+            count: Some(snapshot.missing.len())
+        )
+        <ul class="space-y-2">
+            for missing in snapshot.missing.iter().take(most) {
+                missing_row(missing: missing, now: now)
+            }
+        </ul>
+        <p class="mt-3 text-sm text-muted">
+            "New releases are picked up by themselves. To search again, or see what was turned down, open it in Sonarr or Radarr."
+        </p>
+    })
+}
+
 #[component]
 async fn missing_row(cx: &Cx, missing: &Missing, now: Timestamp) -> Result<impl View> {
-    let episodes = match (missing.target, missing.count) {
-        (collect::downloads::Target::Movie(_), _) => String::new(),
-        (_, 1) => " · 1 episode".to_owned(),
-        (_, n) => format!(" · {n} episodes"),
+    let which = [missing.subtitle.as_str(), &missing.episodes];
+    let which: Vec<_> = which.into_iter().filter(|w| !w.is_empty()).collect();
+    let when = match (missing.searched, missing.since) {
+        (Some(at), _) => format!("searched {}", words::ago(at, now)),
+        (None, Some(since)) => format!("for {}", words::duration(now.duration_since(since))),
+        (None, None) => String::new(),
     };
     Ok(view! {
         <li class="flex justify-between gap-3">
             <span class="min-w-0">
                 (&missing.title)
-                <span class="ml-2 text-muted">
-                    (&missing.subtitle)
-                    (episodes)
-                </span>
+                <span class="ml-2 text-muted">(which.join(" · "))</span>
             </span>
-            if let Some(since) = missing.since {
-                <span class="shrink-0 text-sm text-muted">
-                    "for "
-                    (words::duration(now.duration_since(since)))
-                </span>
-            }
+            <span class="shrink-0 text-sm text-muted">(when)</span>
         </li>
     })
 }

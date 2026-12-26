@@ -1,6 +1,7 @@
 //! The pages of whoever looks after the server, as tabs on one panel.
 
 use collect::{Snapshot, health::Attention};
+use jiff::Timestamp;
 use topcoat::{
     Result,
     context::Cx,
@@ -84,7 +85,7 @@ async fn log_out(cx: &Cx) -> Result<SeeOther> {
 }
 
 #[component]
-pub async fn overview_content(cx: &Cx, snapshot: &Snapshot) -> Result<impl View> {
+pub async fn overview_content(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -> Result<impl View> {
     let section = "p-5 not-first:border-t not-first:border-line";
     let state = &snapshot.health;
     Ok(view! {
@@ -128,23 +129,30 @@ pub async fn overview_content(cx: &Cx, snapshot: &Snapshot) -> Result<impl View>
                             }
                         </ul>
                     }
-                    if snapshot.downloads.len() > 6 || !snapshot.missing.is_empty() {
+                    if snapshot.downloads.len() > 6 {
                         <a
                             href=(href!(downloads::downloads))
                             class="mt-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink"
                         >
-                            if snapshot.missing.is_empty() {
-                                "All downloads"
-                            } else {
-                                (format!(
-                                    "{} more wanted, but not found",
-                                    snapshot.missing.len(),
-                                ))
-                            }
+                            "All downloads"
                             icon(data: icons::ARROW_RIGHT, size: 14)
                         </a>
                     }
                 </section>
+                if !snapshot.missing.is_empty() {
+                    <section class=(section)>
+                        downloads::missing_list(snapshot: snapshot, now: now, most: 5)
+                        if snapshot.missing.len() > 5 {
+                            <a
+                                href=(href!(downloads::downloads))
+                                class="mt-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink"
+                            >
+                                (format!("All {}", snapshot.missing.len()))
+                                icon(data: icons::ARROW_RIGHT, size: 14)
+                            </a>
+                        }
+                    </section>
+                }
             </div>
             <div class="min-w-0 border-line max-lg:border-t lg:border-l">
                 <section class=(section)>

@@ -14,6 +14,8 @@ use crate::{
 const STALLED: SignedDuration = SignedDuration::from_mins(10);
 /// How long to look for something before saying it can't be found.
 pub const SEARCHING: SignedDuration = SignedDuration::from_hours(24);
+/// What a search found is in the queue by now.
+const GRABBED: SignedDuration = SignedDuration::from_mins(5);
 /// qBittorrent's "never"
 const NO_ETA: i64 = 8_640_000;
 
@@ -99,9 +101,12 @@ pub struct Missing {
     pub target: Target,
     pub title: String,
     pub subtitle: String,
-    /// Episodes that are out but not here; 1 for a film
-    pub count: i64,
+    /// "E01–E03, E05"; empty for a film
+    pub episodes: String,
+    /// When it came out, or was added if that was later
     pub since: Option<Timestamp>,
+    /// When it was last searched for, since it came out
+    pub searched: Option<Timestamp>,
 }
 
 pub fn downloads(raw: &Raw, now: Timestamp) -> Vec<Download> {
@@ -354,49 +359,64 @@ fn time_left(text: &str) -> Option<SignedDuration> {
     (total > 0).then(|| SignedDuration::from_secs(total))
 }
 
-/// Wanted and out for a day or more, with nothing downloading.
+/// Wanted and out, with nothing downloading: as soon as a search came up
+/// empty, or after a day if there was none.
 pub fn missing(raw: &Raw, now: Timestamp) -> Vec<Missing> {
-    let old = |since: Option<Timestamp>| since.is_none_or(|s| now.duration_since(s) >= SEARCHING);
-    let queued = |target: Target| {
-        let queue = raw.sonarr_queue.data.iter().chain(&raw.radarr_queue.data);
-        queue.into_iter().any(|entry| match target {
-            Target::Movie(id) => entry.movie_id == Some(id),
-            Target::Season(id, s) => entry.series_id == Some(id) && season(entry) == s,
-        })
+    let not_found = |out: Option<Timestamp>, searched: Option<Timestamp>| {
+        searched.is_some_and(|at| now.duration_since(at) >= GRABBED)
+            || out.is_none_or(|at| now.duration_since(at) >= SEARCHING)
     };
+    // Searches from before it was out don't count
+    let since_out = |out: Option<Timestamp>, searched: Option<Timestamp>| searched.filter(|at| Some(*at) >= out);
 
-    let movies = raw
-        .radarr
-        .data
-        .items
-        .iter()
-        .filter(|m| m.monitored && m.is_available && !m.has_file);
-    let movies = movies.map(|m| (Target::Movie(m.id), 1, released(m).max(m.added)));
-    let seasons = raw.sonarr.data.items.iter().filter(|s| s.monitored).flat_map(|series| {
-        series.seasons.iter().filter(|s| s.monitored).map(|season| {
-            let stats = &season.statistics;
-            (
-                Target::Season(series.id, season.season_number),
-                stats.episode_count - stats.episode_file_count,
-                stats.previous_airing.max(series.added),
-            )
+    let queue = &raw.radarr_queue.data;
+    let movies = raw.radarr_missing.iter().filter_map(|movie| {
+        let out = released(movie);
+        let searched = since_out(out, movie.last_search_time);
+        let since = out.max(movie.added);
+        let queued = queue.iter().any(|q| q.movie_id == Some(movie.id));
+        let year = movie.year.filter(|y| *y > 0);
+        (movie.is_available && !queued && not_found(since, searched)).then(|| Missing {
+            target: Target::Movie(movie.id),
+            title: movie.title.clone(),
+            subtitle: year.map(|y| y.to_string()).unwrap_or_default(),
+            episodes: String::new(),
+            since,
+            searched,
         })
     });
 
-    let mut missing: Vec<_> = movies
-        .chain(seasons)
-        .filter(|(target, count, since)| *count > 0 && old(*since) && !queued(*target))
-        .map(|(target, count, since)| {
-            let (title, subtitle) = names(raw, target);
-            Missing {
-                target,
-                title: title.unwrap_or_default(),
-                subtitle,
-                count,
-                since,
-            }
-        })
-        .collect();
+    let queue = &raw.sonarr_queue.data;
+    let mut seasons: BTreeMap<Target, Vec<_>> = BTreeMap::new();
+    for episode in &raw.sonarr_missing {
+        let series = raw.sonarr.data.items.iter().find(|s| s.id == episode.series_id);
+        let searched = since_out(episode.air_date_utc, episode.last_search_time);
+        let since = episode.air_date_utc.max(series.and_then(|s| s.added));
+        let queued = queue.iter().any(|q| {
+            let number = q.episode.as_ref().map(|e| e.episode_number);
+            q.series_id == Some(episode.series_id)
+                && season(q) == episode.season_number
+                && number.is_none_or(|n| n == episode.episode_number)
+        });
+        if !queued && not_found(since, searched) {
+            let target = Target::Season(episode.series_id, episode.season_number);
+            let missing = seasons.entry(target).or_default();
+            missing.push((episode.episode_number, since, searched));
+        }
+    }
+    let seasons = seasons.into_iter().map(|(target, missing)| {
+        let (title, subtitle) = names(raw, target);
+        Missing {
+            target,
+            title: title.unwrap_or_default(),
+            subtitle,
+            episodes: episodes(missing.iter().map(|(number, ..)| *number)),
+            since: missing.iter().filter_map(|(_, since, _)| *since).max(),
+            searched: missing.iter().filter_map(|(.., searched)| *searched).max(),
+        }
+    });
+
+    let mut missing: Vec<_> = movies.chain(seasons).collect();
     missing.sort_by_key(|m| std::cmp::Reverse(m.since));
     missing
 }
@@ -523,32 +543,61 @@ mod tests {
     }
 
     #[test]
-    fn missing_is_out_wanted_and_not_downloading() {
+    fn missing_films() {
         let mut raw = raw(json!([]), json!([]));
-        raw.radarr.data.items = serde_json::from_value(json!([
-            { "id": 1, "title": "Out", "monitored": true, "isAvailable": true, "added": "2026-12-01T00:00:00Z" },
-            { "id": 2, "title": "Here", "monitored": true, "isAvailable": true, "hasFile": true },
-            { "id": 3, "title": "Not out", "monitored": true, "isAvailable": false },
-            { "id": 4, "title": "Just added", "monitored": true, "isAvailable": true, "added": "2026-12-26T11:00:00Z" },
-            { "id": 5, "title": "Downloading", "monitored": true, "isAvailable": true, "added": "2026-12-01T00:00:00Z" },
+        let film = |id: i64, title: &str, more: serde_json::Value| {
+            let mut film = json!({ "id": id, "title": title, "isAvailable": true, "added": "2026-12-26T10:00:00Z" });
+            film.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            film
+        };
+        raw.radarr_missing = serde_json::from_value(json!([
+            film(1, "Added long ago", json!({ "added": "2026-12-01T00:00:00Z" })),
+            film(2, "Searched for", json!({ "lastSearchTime": "2026-12-26T10:01:00Z" })),
+            film(3, "Being searched for", json!({})),
+            film(
+                4,
+                "Just searched for",
+                json!({ "lastSearchTime": "2026-12-26T11:59:00Z" })
+            ),
+            film(
+                5,
+                "Not out",
+                json!({ "isAvailable": false, "added": "2026-12-01T00:00:00Z" })
+            ),
+            film(6, "Downloading", json!({ "added": "2026-12-01T00:00:00Z" })),
+            film(
+                7,
+                "Searched for too early",
+                json!({
+                    "lastSearchTime": "2026-12-20T00:00:00Z", "digitalRelease": "2026-12-26T00:00:00Z"
+                })
+            ),
         ]))
         .unwrap();
-        raw.radarr_queue.data = serde_json::from_value(json!([{ "id": 9, "movieId": 5 }])).unwrap();
-        raw.sonarr.data.items = serde_json::from_value(json!([{
-            "id": 7, "title": "A Show", "monitored": true, "added": "2026-01-01T00:00:00Z",
-            "seasons": [
-                { "seasonNumber": 1, "monitored": true, "statistics": { "episodeCount": 8, "episodeFileCount": 8 } },
-                { "seasonNumber": 2, "monitored": true, "statistics": { "episodeCount": 5, "episodeFileCount": 3 } },
-                { "seasonNumber": 3, "monitored": false, "statistics": { "episodeCount": 5, "episodeFileCount": 3 } },
-            ]
-        }]))
-        .unwrap();
+        raw.radarr_queue.data = serde_json::from_value(json!([{ "id": 9, "movieId": 6 }])).unwrap();
         let found = missing(&raw, now());
-        let found: Vec<_> = found
-            .iter()
-            .map(|m| (m.title.as_str(), m.subtitle.as_str(), m.count))
-            .collect();
-        assert_eq!(found, [("Out", "", 1), ("A Show", "Season 2", 2)]);
+        let found: Vec<_> = found.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(found, ["Searched for", "Added long ago"]);
+    }
+
+    #[test]
+    fn missing_episodes_of_a_season_that_is_downloading() {
+        // Added two hours ago; the search found only some of it
+        let mut raw = raw(json!([pack_entry(1, 4), pack_entry(2, 7)]), json!([]));
+        raw.sonarr.data.items[0].added = "2026-12-26T10:00:00Z".parse().ok();
+        let episode = |number: i64| {
+            json!({ "seriesId": 7, "seasonNumber": 2, "episodeNumber": number,
+                "airDateUtc": "2012-04-02T01:00:00Z", "lastSearchTime": "2026-12-26T10:02:00Z" })
+        };
+        raw.sonarr_missing = serde_json::from_value((1..=8).map(episode).collect()).unwrap();
+        let found = missing(&raw, now());
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].title.as_str(), found[0].subtitle.as_str()),
+            ("A Show", "Season 2")
+        );
+        assert_eq!(found[0].episodes, "E01–E03, E05–E06, E08");
+        assert_eq!(found[0].searched, "2026-12-26T10:02:00Z".parse().ok());
     }
 
     #[test]

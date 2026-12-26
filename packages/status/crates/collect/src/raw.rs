@@ -70,8 +70,12 @@ pub struct Raw {
     /// By kind ("movie", "tv") and TMDB id
     pub details: HashMap<(String, i64), seerr::Details>,
     pub sonarr_queue: Answer<Vec<arr::Queued>>,
+    /// Monitored, aired and without a file; asked for along with the queue
+    pub sonarr_missing: Vec<arr::Episode>,
     pub sonarr: Answer<Library<arr::Series>>,
     pub radarr_queue: Answer<Vec<arr::Queued>>,
+    /// Monitored and without a file, out or not
+    pub radarr_missing: Vec<arr::Movie>,
     pub radarr: Answer<Library<arr::Movie>>,
     pub prowlarr: Answer<Indexers>,
     pub torrents: Answer<Vec<qbittorrent::Torrent>>,

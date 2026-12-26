@@ -189,7 +189,8 @@ pub async fn live_section(cx: &Cx, section: Section) -> Result<impl View> {
                             now: now
                         ),
                         Section::Overview => admin::overview_content(
-                            snapshot: &snapshot
+                            snapshot: &snapshot,
+                            now: now
                         ),
                         Section::Streams => admin::streams::content(snapshot: &snapshot),
                         Section::Downloads => admin::downloads::content(

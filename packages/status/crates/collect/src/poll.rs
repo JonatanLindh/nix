@@ -98,10 +98,14 @@ impl Collector {
             every(&shared, FAST, move |shared| {
                 let api = queue.clone();
                 async move {
-                    let answer = api
-                        .get::<arr::Queue>("/api/v3/queue?pageSize=1000&includeEpisode=true")
-                        .await;
-                    shared.update(|raw| raw.sonarr_queue.update(answer.map(|q| q.records)));
+                    let answer = queue_and_missing(&api, "&includeEpisode=true").await;
+                    shared.update(|raw| {
+                        let queue = answer.map(|(queue, missing)| {
+                            raw.sonarr_missing = missing;
+                            queue
+                        });
+                        raw.sonarr_queue.update(queue);
+                    });
                 }
             });
             every(&shared, SLOW, move |shared| {
@@ -117,8 +121,14 @@ impl Collector {
             every(&shared, FAST, move |shared| {
                 let api = queue.clone();
                 async move {
-                    let answer = api.get::<arr::Queue>("/api/v3/queue?pageSize=1000").await;
-                    shared.update(|raw| raw.radarr_queue.update(answer.map(|q| q.records)));
+                    let answer = queue_and_missing(&api, "").await;
+                    shared.update(|raw| {
+                        let queue = answer.map(|(queue, missing)| {
+                            raw.radarr_missing = missing;
+                            queue
+                        });
+                        raw.radarr_queue.update(queue);
+                    });
                 }
             });
             every(&shared, SLOW, move |shared| {
@@ -306,6 +316,17 @@ async fn details(api: &Api, shared: &Shared, requests: &[seerr::Request]) {
         let found = found.await;
         shared.raw.lock().unwrap().details.extend(found.into_iter().flatten());
     }
+}
+
+/// What's downloading, and then what's missing: in that order, so something
+/// imported in between is in neither, rather than missing for a moment.
+async fn queue_and_missing<T: serde::de::DeserializeOwned>(
+    api: &Api,
+    include: &str,
+) -> Result<(Vec<arr::Queued>, Vec<T>), String> {
+    let queue: arr::Page<_> = api.get(&format!("/api/v3/queue?pageSize=1000{include}")).await?;
+    let missing: arr::Page<_> = api.get("/api/v3/wanted/missing?pageSize=1000&monitored=true").await?;
+    Ok((queue.records, missing.records))
 }
 
 async fn library<T: serde::de::DeserializeOwned>(api: &Api, items: &str, include: &str) -> Result<Library<T>, String> {

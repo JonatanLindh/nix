@@ -90,10 +90,11 @@ pub mod seerr {
 pub mod arr {
     use super::*;
 
-    #[derive(Debug, Clone, Default, Deserialize)]
-    pub struct Queue {
-        #[serde(default)]
-        pub records: Vec<Queued>,
+    /// One page of a list; asked for big enough to hold all of it.
+    #[derive(Debug, Clone, Deserialize)]
+    pub struct Page<T> {
+        #[serde(default = "Vec::new")]
+        pub records: Vec<T>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
@@ -149,9 +150,14 @@ pub mod arr {
     #[derive(Debug, Clone, Default, Deserialize)]
     #[serde(default, rename_all = "camelCase")]
     pub struct Episode {
+        pub series_id: i64,
         pub season_number: i64,
         pub episode_number: i64,
         pub title: Option<String>,
+        #[serde(deserialize_with = "time")]
+        pub air_date_utc: Option<Timestamp>,
+        #[serde(deserialize_with = "time")]
+        pub last_search_time: Option<Timestamp>,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]
@@ -162,8 +168,6 @@ pub mod arr {
         pub title: String,
         pub tvdb_id: Option<i64>,
         pub tmdb_id: Option<i64>,
-        #[serde(deserialize_with = "or_default")]
-        pub monitored: bool,
         #[serde(deserialize_with = "time")]
         pub added: Option<Timestamp>,
         #[serde(deserialize_with = "or_default")]
@@ -174,7 +178,6 @@ pub mod arr {
     #[serde(default, rename_all = "camelCase")]
     pub struct Season {
         pub season_number: i64,
-        pub monitored: bool,
         #[serde(deserialize_with = "or_default")]
         pub statistics: SeasonStatistics,
     }
@@ -200,8 +203,6 @@ pub mod arr {
         pub title: String,
         pub year: Option<i64>,
         pub tmdb_id: Option<i64>,
-        #[serde(deserialize_with = "or_default")]
-        pub monitored: bool,
         #[serde(deserialize_with = "or_default")]
         pub has_file: bool,
         #[serde(deserialize_with = "or_default")]
