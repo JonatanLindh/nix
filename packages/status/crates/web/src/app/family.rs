@@ -3,7 +3,7 @@
 use collect::{
     Snapshot,
     raw::Service,
-    requests::{Progress, Recent, Request},
+    requests::{Details, Progress, Recent, Request, Season},
 };
 use jiff::Timestamp;
 use topcoat::{
@@ -136,9 +136,124 @@ async fn request_row(cx: &Cx, request: &Request, now: Timestamp) -> Result<impl 
                         watch_link(title: &request.title)
                     }
                 </p>
+                if request.details != Details::None {
+                    request_details(request: request, now: now)
+                }
             </div>
         </li>
     })
+}
+
+#[component]
+async fn request_details(cx: &Cx, request: &Request, now: Timestamp) -> Result<impl View> {
+    Ok(view! {
+        <details id=(format!("request-{}", request.id)) class="mt-1.5 text-sm">
+            <summary
+                class="-ml-1 inline-flex items-center gap-1 rounded pr-2 text-muted hover:text-ink"
+            >
+                icon(
+                    data: icons::CHEVRON_RIGHT,
+                    size: 15,
+                    attrs: attributes! { class="fold shrink-0" }
+                )
+                "Details"
+            </summary>
+            <div class="mt-2 space-y-3 border-l border-line-strong pl-3.5">
+                match &request.details {
+                    Details::Show(seasons) => {
+                        for season in seasons {
+                            <div>
+                                <p class="font-medium">(&season.name)</p>
+                                lines(lines: season_lines(season, now))
+                            </div>
+                        }
+                    }
+                    Details::Film { cinemas, home, searched } => {
+                        <div>
+                            lines(lines: film_lines(*cinemas, *home, *searched, now))
+                        </div>
+                    }
+                    Details::None => {
+
+                    }
+                }
+            </div>
+        </details>
+    })
+}
+
+#[component]
+async fn lines(cx: &Cx, lines: Vec<(Tone, String)>) -> Result<impl View> {
+    Ok(view! {
+        for (tone, line) in lines {
+            <p class=(tone.text())>(line)</p>
+        }
+    })
+}
+
+fn searched(at: Option<Timestamp>, now: Timestamp) -> String {
+    at.map(|at| format!(" (searched {})", words::ago(at, now)))
+        .unwrap_or_default()
+}
+
+fn season_lines(season: &Season, now: Timestamp) -> Vec<(Tone, String)> {
+    let mut lines = Vec::new();
+    match (season.here, season.out) {
+        (_, 0) => {}
+        (1, 1) => lines.push((Tone::Ok, "The episode that's out is here".to_owned())),
+        (here, out) if here == out && season.next.is_none() => {
+            lines.push((Tone::Ok, format!("All {out} episodes are here")));
+        }
+        (here, out) if here == out => lines.push((Tone::Ok, format!("All {out} episodes that are out are here"))),
+        (here, out) => lines.push((Tone::Quiet, format!("{here} of {out} episodes are here"))),
+    }
+    if let Some((episodes, progress)) = &season.coming {
+        let (_, tone, text) = status(progress, now);
+        lines.push((
+            tone,
+            format!("{episodes} · {text}").trim_start_matches(" · ").to_owned(),
+        ));
+    }
+    if let Some(episodes) = &season.stuck {
+        lines.push((Tone::Warn, format!("{episodes} · Stuck, and needs a hand")));
+    }
+    if let Some((episodes, at)) = &season.missing {
+        lines.push((Tone::Warn, format!("{episodes} · Not found yet{}", searched(*at, now))));
+    }
+    if let Some(at) = season.next {
+        let which = if season.out == 0 { "First" } else { "Next" };
+        lines.push((Tone::Quiet, format!("{which} episode {}", words::date(at, now))));
+    }
+    if lines.is_empty() {
+        lines.push((Tone::Quiet, "Nothing is out yet".to_owned()));
+    }
+    lines
+}
+
+fn film_lines(
+    cinemas: Option<Timestamp>,
+    home: Option<Timestamp>,
+    last_search: Option<Timestamp>,
+    now: Timestamp,
+) -> Vec<(Tone, String)> {
+    let on = |what: &str, at: Timestamp| {
+        let when = words::date(at, now);
+        (Tone::Quiet, format!("{what}: {when}"))
+    };
+    let mut lines: Vec<_> = [
+        cinemas.map(|at| on("In cinemas", at)),
+        Some(home.map_or_else(
+            || (Tone::Quiet, "To stream or buy: no date yet".to_owned()),
+            |at| on("To stream or buy", at),
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(at) = last_search {
+        lines.push((Tone::Quiet, format!("Last searched for {}", words::ago(at, now))));
+    }
+    lines
 }
 
 /// What the family is told; the reasons are for the admin pages.
@@ -159,11 +274,13 @@ fn status(progress: &Progress, now: Timestamp) -> (IconData, Tone, String) {
             format!("First episode {}", words::date(*at, now)),
         ),
         Progress::Searching => (icons::SEARCH, Tone::Accent, "Looking for it".to_owned()),
-        Progress::NotFound => (
+        Progress::NotFound(None) => (
             icons::SEARCH_X,
             Tone::Warn,
             "No good copy found yet. Still looking".to_owned(),
         ),
+        Progress::NotFound(Some(1)) => (icons::SEARCH_X, Tone::Warn, "Couldn't find 1 episode yet".to_owned()),
+        Progress::NotFound(Some(n)) => (icons::SEARCH_X, Tone::Warn, format!("Couldn't find {n} episodes yet")),
         Progress::Downloading { progress, eta } => {
             let left = eta.map(|eta| format!(", about {} left", words::duration(eta)));
             let text = format!("Downloading: {}{}", words::percent(*progress), left.unwrap_or_default());

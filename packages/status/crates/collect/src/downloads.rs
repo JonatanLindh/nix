@@ -83,6 +83,7 @@ pub struct File {
     pub release: String,
     /// "E03", "E01–E08"; empty for a film
     pub episodes: String,
+    pub episode_numbers: Vec<i64>,
     pub stage: Stage,
     pub problem: Option<String>,
     pub size: i64,
@@ -103,6 +104,8 @@ pub struct Missing {
     pub subtitle: String,
     /// "E01–E03, E05"; empty for a film
     pub episodes: String,
+    /// How many episodes that is; 1 for a film
+    pub count: usize,
     /// When it came out, or was added if that was later
     pub since: Option<Timestamp>,
     /// When it was last searched for, since it came out
@@ -230,9 +233,12 @@ fn file(entries: &[&Queued], torrent: Option<&Torrent>, now: Timestamp) -> File 
         None => 0.0,
     };
     let downloading = stage < Stage::Importing;
+    let numbers = entries.iter().filter_map(|e| Some(e.episode.as_ref()?.episode_number));
+    let episode_numbers: Vec<_> = numbers.collect();
     File {
         release: first.title.clone().unwrap_or_default(),
-        episodes: episodes(entries.iter().filter_map(|e| Some(e.episode.as_ref()?.episode_number))),
+        episodes: episodes(episode_numbers.iter().copied()),
+        episode_numbers,
         stage,
         problem: problem(entries, torrent, stage, now),
         size: torrent.map(|t| t.size).filter(|s| *s > 0).unwrap_or(size as i64),
@@ -381,6 +387,7 @@ pub fn missing(raw: &Raw, now: Timestamp) -> Vec<Missing> {
             title: movie.title.clone(),
             subtitle: year.map(|y| y.to_string()).unwrap_or_default(),
             episodes: String::new(),
+            count: 1,
             since,
             searched,
         })
@@ -411,6 +418,7 @@ pub fn missing(raw: &Raw, now: Timestamp) -> Vec<Missing> {
             title: title.unwrap_or_default(),
             subtitle,
             episodes: episodes(missing.iter().map(|(number, ..)| *number)),
+            count: missing.len(),
             since: missing.iter().filter_map(|(_, since, _)| *since).max(),
             searched: missing.iter().filter_map(|(.., searched)| *searched).max(),
         }

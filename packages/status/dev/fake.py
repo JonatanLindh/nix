@@ -66,6 +66,7 @@ SERIES = [
     (3, "The Understudies", [(1, 0, 6, 6)]),
     (4, "Harrow Lane", [(1, 5, 6, 6)]),
     (5, "Saltmarsh", [(1, 0, 0, 8)]),
+    (6, "The Ninth Ferry", [(2, 2, 10, 10), (1, 10, 10, 10)]),
 ]
 
 
@@ -120,6 +121,10 @@ def missing_tv():
         "records": [
             {"seriesId": 3, "seasonNumber": 1, "episodeNumber": n, "airDateUtc": at(days=12), "lastSearchTime": at(hours=2)}
             for n in range(1, 7)
+        ]
+        + [
+            {"seriesId": 6, "seasonNumber": 2, "episodeNumber": n, "airDateUtc": at(days=900), "lastSearchTime": at(hours=2)}
+            for n in (1, 2, 3, 5, 6, 8, 9, 10)
         ]
     }
 
@@ -244,6 +249,7 @@ def requests():
             request(12, "movie", 198, "Ture", at(minutes=40)),
             request(14, "movie", 108, "Mum", at(days=1)),
             request(15, "tv", 305, "Ada", at(days=2), seasons=[1], tvdb=205),
+            request(16, "tv", 306, "Ada", at(hours=2), seasons=[1, 2], tvdb=206),
             request(13, "movie", 197, "Ture", at(days=2), status=3, media=1),
         ]
     }

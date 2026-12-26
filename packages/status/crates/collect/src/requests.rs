@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::{
-    downloads::{self, Download, File, SEARCHING, Stage, Target},
+    downloads::{self, Download, File, Missing, SEARCHING, Stage, Target},
     posters::Poster,
     raw::{Raw, arr, seerr},
 };
@@ -25,6 +25,36 @@ pub struct Request {
     pub progress: Progress,
     /// Of a show: episodes that are here, of those that are out
     pub episodes: Option<(i64, i64)>,
+    pub details: Details,
+}
+
+/// What there's more to say of a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Details {
+    None,
+    /// Of a film that's neither here nor downloading
+    Film {
+        cinemas: Option<Timestamp>,
+        /// To stream or buy
+        home: Option<Timestamp>,
+        searched: Option<Timestamp>,
+    },
+    /// The seasons asked for
+    Show(Vec<Season>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Season {
+    pub name: String,
+    /// Episodes that are here, of those that are out
+    pub here: i64,
+    pub out: i64,
+    /// "E04–E08", and how it's going with them
+    pub coming: Option<(String, Progress)>,
+    pub stuck: Option<String>,
+    /// "E01–E03", and when they were last searched for
+    pub missing: Option<(String, Option<Timestamp>)>,
+    pub next: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,8 +70,9 @@ pub enum Progress {
     /// When a show, or the seasons asked for, starts
     FirstEpisode(Timestamp),
     Searching,
-    /// Out for a day or more, and nothing found
-    NotFound,
+    /// Searched for and not found, or out for a day or more; that many
+    /// episodes of it, if some of it is here
+    NotFound(Option<usize>),
     Downloading {
         progress: f64,
         eta: Option<SignedDuration>,
@@ -72,6 +103,7 @@ pub struct Recent {
 
 pub fn requests(raw: &Raw, now: Timestamp) -> Vec<Request> {
     let downloads = downloads::downloads(raw, now);
+    let missing = downloads::missing(raw, now);
     let mut requests: Vec<_> = raw
         .seerr
         .data
@@ -80,8 +112,8 @@ pub fn requests(raw: &Raw, now: Timestamp) -> Vec<Request> {
             let progress_and_episodes = match request.status {
                 1 => (Progress::WaitingForApproval, None),
                 3 => (Progress::Declined, None),
-                _ if request.kind == "tv" => show(raw, request, &downloads, now),
-                _ => (movie(raw, request, &downloads, now), None),
+                _ if request.kind == "tv" => show(raw, request, &downloads, &missing, now),
+                _ => (movie(raw, request, &downloads, &missing, now), None),
             };
             let (progress, episodes) = progress_and_episodes;
             let changed = request
@@ -110,6 +142,7 @@ pub fn requests(raw: &Raw, now: Timestamp) -> Vec<Request> {
                 by: request.requested_by.as_ref().and_then(name),
                 at: request.created_at,
                 poster: library_poster(raw, request).or_else(|| Poster::tmdb(details.poster_path.as_deref()?)),
+                details: details_of(raw, request, &progress, &downloads, &missing, now),
                 progress,
                 episodes,
             })
@@ -160,7 +193,68 @@ fn available(request: &seerr::Request) -> bool {
     status == 5
 }
 
-fn movie(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) -> Progress {
+fn details_of(
+    raw: &Raw,
+    request: &seerr::Request,
+    progress: &Progress,
+    all: &[Download],
+    missing: &[Missing],
+    now: Timestamp,
+) -> Details {
+    if matches!(progress, Progress::WaitingForApproval | Progress::Declined) {
+        return Details::None;
+    }
+    if request.kind != "tv" {
+        // Once it's downloading, its dates don't matter
+        let waiting = matches!(
+            progress,
+            Progress::NotOut
+                | Progress::InCinemas
+                | Progress::OutAtHome(_)
+                | Progress::Searching
+                | Progress::NotFound(_)
+        );
+        return match find_movie(raw, request) {
+            Some(movie) if waiting => Details::Film {
+                cinemas: movie.in_cinemas,
+                home: downloads::released(movie),
+                searched: movie.last_search_time,
+            },
+            _ => Details::None,
+        };
+    }
+    let Some(series) = find_series(raw, request) else {
+        return Details::None;
+    };
+    let wanted = |number: i64| request.seasons.iter().any(|s| s.season_number == number);
+    let mut seasons: Vec<_> = series.seasons.iter().filter(|s| wanted(s.season_number)).collect();
+    // Specials (0) last
+    seasons.sort_by_key(|s| (s.season_number == 0, s.season_number));
+    let seasons = seasons.into_iter().map(|season| {
+        let target = Target::Season(series.id, season.season_number);
+        let files = all.iter().filter(|d| d.target == target).flat_map(|d| &d.files);
+        let (stuck, fine): (Vec<_>, Vec<_>) = files.partition(|f| f.problem.is_some());
+        let names = |files: &[&File]| {
+            let numbers = files.iter().flat_map(|f| &f.episode_numbers);
+            downloads::episodes(numbers.copied())
+        };
+        let (stuck, coming) = (names(&stuck), (names(&fine), downloading(fine.into_iter())));
+        let missing = missing.iter().find(|m| m.target == target);
+        let stats = &season.statistics;
+        Season {
+            name: downloads::season_name(season.season_number),
+            here: stats.episode_file_count.min(stats.episode_count),
+            out: stats.episode_count,
+            coming: coming.1.map(|progress| (coming.0, progress)),
+            stuck: (!stuck.is_empty()).then_some(stuck),
+            missing: missing.map(|m| (m.episodes.clone(), m.searched)),
+            next: stats.next_airing.filter(|at| *at > now),
+        }
+    });
+    Details::Show(seasons.collect())
+}
+
+fn movie(raw: &Raw, request: &seerr::Request, all: &[Download], missing: &[Missing], now: Timestamp) -> Progress {
     let Some(movie) = find_movie(raw, request) else {
         return if available(request) {
             Progress::Ready
@@ -168,7 +262,11 @@ fn movie(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) 
             searching(request.created_at, now)
         };
     };
-    if let Some(progress) = downloading(all.iter().filter(|d| d.target == Target::Movie(movie.id))) {
+    if let Some(progress) = downloading(
+        all.iter()
+            .filter(|d| d.target == Target::Movie(movie.id))
+            .flat_map(|d| &d.files),
+    ) {
         // An upgrade of what's already here isn't news
         if !movie.has_file {
             return progress;
@@ -182,12 +280,20 @@ fn movie(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) 
             None if movie.in_cinemas.is_some_and(|at| at <= now) => Progress::InCinemas,
             None => Progress::NotOut,
         }
+    } else if missing.iter().any(|m| m.target == Target::Movie(movie.id)) {
+        Progress::NotFound(None)
     } else {
         searching(request.created_at.max(downloads::released(movie)), now)
     }
 }
 
-fn show(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) -> (Progress, Option<(i64, i64)>) {
+fn show(
+    raw: &Raw,
+    request: &seerr::Request,
+    all: &[Download],
+    missing: &[Missing],
+    now: Timestamp,
+) -> (Progress, Option<(i64, i64)>) {
     let Some(series) = find_series(raw, request) else {
         let progress = if available(request) {
             Progress::Ready
@@ -211,9 +317,9 @@ fn show(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) -
     let aired = seasons.iter().filter_map(|s| s.statistics.previous_airing).max();
     let episodes = (out > 0).then_some((here, out));
 
-    let mine = all
-        .iter()
-        .filter(|d| matches!(d.target, Target::Season(id, s) if id == series.id && wanted(s)));
+    let ours = |target: Target| matches!(target, Target::Season(id, s) if id == series.id && wanted(s));
+    let mine = all.iter().filter(|d| ours(d.target)).flat_map(|d| &d.files);
+    let not_found: usize = missing.iter().filter(|m| ours(m.target)).map(|m| m.count).sum();
     let progress = if out > 0 && here >= out {
         if to_come && next.is_some() {
             Progress::UpToDate(next)
@@ -229,6 +335,8 @@ fn show(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) -
         } else {
             searching(request.created_at, now)
         }
+    } else if not_found > 0 {
+        Progress::NotFound((here > 0).then_some(not_found))
     } else {
         searching(request.created_at.max(aired), now)
     };
@@ -237,14 +345,14 @@ fn show(raw: &Raw, request: &seerr::Request, all: &[Download], now: Timestamp) -
 
 fn searching(since: Option<Timestamp>, now: Timestamp) -> Progress {
     match since {
-        Some(since) if now.duration_since(since) >= SEARCHING => Progress::NotFound,
+        Some(since) if now.duration_since(since) >= SEARCHING => Progress::NotFound(None),
         _ => Progress::Searching,
     }
 }
 
 /// How the downloads for one request are going, all together.
-fn downloading<'a>(downloads: impl Iterator<Item = &'a Download>) -> Option<Progress> {
-    let files: Vec<&File> = downloads.flat_map(|d| &d.files).collect();
+fn downloading<'a>(files: impl Iterator<Item = &'a File>) -> Option<Progress> {
+    let files: Vec<&File> = files.collect();
     if files.is_empty() {
         return None;
     }
@@ -412,7 +520,10 @@ mod tests {
         let mut request = movie_request(2, 3);
         request["createdAt"] = json!("2026-12-20T10:00:00Z");
         let film = json!([{ "id": 5, "title": "A Film", "tmdbId": 11, "isAvailable": true }]);
-        assert_eq!(one(&raw(request.clone(), film, json!([]))).progress, Progress::NotFound);
+        assert_eq!(
+            one(&raw(request.clone(), film, json!([]))).progress,
+            Progress::NotFound(None)
+        );
         // But not when it only just came out
         let film = json!([{ "id": 5, "tmdbId": 11, "isAvailable": true, "digitalRelease": "2026-12-26T00:00:00Z" }]);
         assert_eq!(one(&raw(request, film, json!([]))).progress, Progress::Searching);
@@ -491,6 +602,58 @@ mod tests {
             show_progress(seasons, json!([entry(2, "importBlocked")])).0,
             Progress::Stuck
         );
+    }
+
+    #[test]
+    fn details_by_season() {
+        let mut raw = Raw::default();
+        raw.seerr.data = vec![
+            serde_json::from_value(json!({
+                "id": 1, "type": "tv", "status": 2, "createdAt": "2026-12-26T10:00:00Z",
+                "seasons": [{ "seasonNumber": 1 }, { "seasonNumber": 2 }], "media": { "tvdbId": 22, "status": 3 }
+            }))
+            .unwrap(),
+        ];
+        raw.sonarr.data.items = serde_json::from_value(json!([{
+            "id": 7, "tvdbId": 22, "added": "2026-12-26T10:00:00Z", "seasons": [season(2, 2, 10, 10), season(1, 10, 10, 10)]
+        }]))
+        .unwrap();
+        let missing = [1, 2, 3, 5, 6, 8, 9, 10].map(|number| {
+            json!({ "seriesId": 7, "seasonNumber": 2, "episodeNumber": number,
+                "airDateUtc": "2012-04-02T01:00:00Z", "lastSearchTime": "2026-12-26T10:02:00Z" })
+        });
+        raw.sonarr_missing = serde_json::from_value(json!(missing)).unwrap();
+
+        let request = one(&raw);
+        // Two hours after it was asked for: no need to wait a day
+        assert_eq!(request.progress, Progress::NotFound(Some(8)));
+        let Details::Show(seasons) = request.details else {
+            panic!("a show has seasons")
+        };
+        assert_eq!((seasons[0].name.as_str(), seasons[0].here), ("Season 1", 10));
+        assert_eq!(seasons[0].missing, None);
+        let (episodes, searched) = seasons[1].missing.clone().unwrap();
+        assert_eq!(episodes, "E01–E03, E05–E06, E08–E10");
+        assert_eq!(searched, "2026-12-26T10:02:00Z".parse().ok());
+
+        let entry = |id: i64, episode: i64, state: &str| {
+            json!({ "id": id, "seriesId": 7, "seasonNumber": 2, "episode": { "seasonNumber": 2, "episodeNumber": episode },
+                "size": 100.0, "sizeleft": 50.0, "status": "downloading", "trackedDownloadState": state })
+        };
+        let queue = json!([
+            entry(1, 1, "downloading"),
+            entry(2, 2, "downloading"),
+            entry(3, 3, "importBlocked")
+        ]);
+        raw.sonarr_queue.data = serde_json::from_value(queue).unwrap();
+        let Details::Show(seasons) = one(&raw).details else {
+            panic!("a show has seasons")
+        };
+        let (episodes, progress) = seasons[1].coming.clone().unwrap();
+        assert_eq!(episodes, "E01–E02");
+        assert!(matches!(progress, Progress::Downloading { .. }));
+        assert_eq!(seasons[1].stuck.as_deref(), Some("E03"));
+        assert_eq!(seasons[1].missing.as_ref().unwrap().0, "E05–E06, E08–E10");
     }
 
     #[test]
