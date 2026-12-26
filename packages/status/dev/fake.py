@@ -3,8 +3,11 @@ every state. For working on the pages: see ../README.md.
 
     python3 fake.py [port]
 
+Removing things works, until it's started again; /changes has what was
+changed, in order.
+
 Anyone can log in as "admin" (password "admin"), an administrator, or as
-"kid" (password "kid"), who isn't one.
+"kid" (password "kid"), who isn't one, and who is Ada in Seerr.
 """
 
 import datetime
@@ -70,7 +73,33 @@ SERIES = [
 ]
 
 
+ADMIN, KID = "a" * 32, "b" * 32
+PRIVATE = "Members Only"
+CHANGES = []
+# What was removed since it started, by kind
+GONE = {kind: set() for kind in ("request", "series", "movie", "queue", "file", "torrent")}
+UNMONITORED = set()  # (series, season)
+TAGS = {}  # by hash
+# Torrents of what's here, by (series, season): hash, indexer
+SOURCES = {(1, 2): ("HASH50", PRIVATE), (6, 1): ("HASH60", "Example Tracker"), (6, 2): ("HASH61", PRIVATE)}
+
+
+def episode_id(series, season, number):
+    """Its file's id too."""
+    return series * 10000 + season * 100 + number
+
+
+def here(series, season, count):
+    """The numbers of the episodes that are here."""
+    numbers = (4, 7) if (series, season) == (6, 2) else range(1, count + 1)
+    return [n for n in numbers if episode_id(series, season, n) not in GONE["file"]]
+
+
 def movies():
+    return [m for m in all_movies() if m["id"] not in GONE["movie"]]
+
+
+def all_movies():
     return [
         {
             "id": i,
@@ -99,20 +128,78 @@ def series():
             "seasons": [
                 {
                     "seasonNumber": n,
-                    "monitored": True,
+                    "monitored": (i, n) not in UNMONITORED,
                     "statistics": {
-                        "episodeFileCount": here,
-                        "episodeCount": out,
+                        "episodeFileCount": len(here(i, n, count)),
+                        "episodeCount": len(here(i, n, count)) if (i, n) in UNMONITORED else out,
                         "totalEpisodeCount": total,
                         "previousAiring": at(days=12),
                     }
                     | ({"nextAiring": at(days=-3)} if total > out else {}),
                 }
-                for n, here, out, total in seasons
+                for n, count, out, total in seasons
             ],
         }
         for i, title, seasons in SERIES
+        if i not in GONE["series"]
     ]
+
+
+def of_series(query):
+    wanted = int(query["seriesId"][0])
+    return wanted, next(seasons for i, _, seasons in SERIES if i == wanted)
+
+
+def episodes(query):
+    i, seasons = of_series(query)
+    return [
+        {
+            "id": episode_id(i, season, n),
+            "seriesId": i,
+            "seasonNumber": season,
+            "episodeNumber": n,
+            "episodeFileId": episode_id(i, season, n) if n in here(i, season, count) else 0,
+            "monitored": (i, season) not in UNMONITORED,
+            "airDateUtc": at(days=12) if n <= out else at(days=-3),
+        }
+        for season, count, out, total in seasons
+        for n in range(1, total + 1)
+    ]
+
+
+def episode_files(query):
+    return [
+        {"id": e["episodeFileId"], "size": 2 * GB, "dateAdded": at(minutes=30)} for e in episodes(query) if e["episodeFileId"]
+    ]
+
+
+def event(kind, download, episode=None, indexer=None):
+    return {"id": 1, "eventType": kind, "date": at(minutes=30), "downloadId": download, "episodeId": episode, "data": {"indexer": indexer}}
+
+
+def series_history(query):
+    i, _ = of_series(query)
+    events = [event("grabbed", q["downloadId"], q["episodeId"], q["indexer"]) for q in all_sonarr_queue() if q["seriesId"] == i]
+    for e in episodes(query):
+        source = SOURCES.get((i, e["seasonNumber"]))
+        if e["episodeFileId"] and source:
+            events += [event("grabbed", source[0], e["id"], source[1]), event("downloadFolderImported", source[0], e["id"])]
+    return events
+
+
+def movie_history(query):
+    i = int(query["movieId"][0])
+    return [event("grabbed", q["downloadId"], None, q["indexer"]) for q in all_radarr_queue() if q["movieId"] == i]
+
+
+def movie_files(query):
+    i = int(query["movieId"][0])
+    return [{"id": i, "size": 30 * GB, "dateAdded": at(minutes=30)} for m in movies() if m["id"] == i and m.get("hasFile")]
+
+
+def indexers():
+    criteria = {"Example Tracker": None, PRIVATE: 20160}
+    return [{"name": n, "fields": [{"name": "seedCriteria.seedTime", "value": v}]} for n, v in criteria.items()]
 
 
 def missing_tv():
@@ -125,6 +212,7 @@ def missing_tv():
         + [
             {"seriesId": 6, "seasonNumber": 2, "episodeNumber": n, "airDateUtc": at(days=900), "lastSearchTime": at(hours=2)}
             for n in (1, 2, 3, 5, 6, 8, 9, 10)
+            if (6, 2) not in UNMONITORED
         ]
     }
 
@@ -153,9 +241,17 @@ def moving(start, per_second=0.0008):
     return min(1, start + elapsed() * per_second)
 
 
+def left(queue):
+    return {"records": [q for q in queue if q["id"] not in GONE["queue"]]}
+
+
 def sonarr_queue():
+    return left(all_sonarr_queue())
+
+
+def all_sonarr_queue():
     pack = [
-        queued(20 + n, "Tidewater.S02E04-E08.1080p.WEB.H264-GROUP", 14, moving(0.62), downloadId="HASH20", seriesId=1, seasonNumber=2)
+        queued(20 + n, "Tidewater.S02E04-E08.1080p.WEB.H264-GROUP", 14, moving(0.62), downloadId="HASH20", indexer=PRIVATE, seriesId=1, seasonNumber=2)
         | {"episode": {"seasonNumber": 2, "episodeNumber": n}}
         for n in range(4, 9)
     ]
@@ -177,23 +273,30 @@ def sonarr_queue():
         statusMessages=[{"title": "x", "messages": ["Found matching series via grab history, but release was matched to series by ID"]}],
         episode={"seasonNumber": 1, "episodeNumber": 6},
     )
-    return {"records": [*pack, *singles, blocked]}
+    queue = [*pack, *singles, blocked]
+    return [q | {"episodeId": episode_id(q["seriesId"], q["seasonNumber"], q["episode"]["episodeNumber"])} for q in queue]
 
 
 def radarr_queue():
-    return {
-        "records": [
+    return left(all_radarr_queue())
+
+
+def all_radarr_queue():
+    return [
             queued(1, "The.Glass.Harbour.2025.2160p.UHD.BluRay.REMUX.HDR.HEVC.TrueHD.7.1-GROUP", 62, moving(0.34), movieId=1),
             queued(4, "A.Quiet.Orchard.1987.1080p.BluRay.x264-GROUP", 11, 0.08, movieId=4),
             queued(5, "Salt.and.Static.2026.1080p.WEB.H264-GROUP", 8, 1, movieId=5, status="completed", trackedDownloadState="importing"),
-        ]
-    }
+    ]
 
 
 def torrent(i, size, done, state="downloading", speed=0, eta=8640000, seeds=0, known=0, quiet=0):
     now = int(datetime.datetime.now(datetime.UTC).timestamp())
     return {
         "hash": f"hash{i}",
+        "name": f"Release.{i}.1080p.WEB.H264-GROUP",
+        "tags": TAGS.get(f"hash{i}", ""),
+        "downloaded": int(size * GB * done),
+        "seeding_time": 2 * 24 * 3600 if done >= 1 else 0,
         "state": state,
         "size": size * GB,
         "progress": done,
@@ -206,7 +309,12 @@ def torrent(i, size, done, state="downloading", speed=0, eta=8640000, seeds=0, k
     }
 
 
-def torrents():
+def torrents(query):
+    wanted = query.get("hashes", [None])[0]
+    return [t for t in all_torrents() if t["hash"] not in GONE["torrent"] and wanted in (None, t["hash"])]
+
+
+def all_torrents():
     return [
         torrent(1, 62, moving(0.34), speed=23_400_000, eta=1740, seeds=14, known=61),
         torrent(4, 11, 0.08, state="stalledDL", seeds=0, known=1, quiet=9 * 3600),
@@ -215,6 +323,9 @@ def torrents():
         torrent(31, 6, moving(0.41), speed=3_200_000, eta=1100, seeds=5, known=9),
         torrent(32, 6, moving(0.12), speed=1_100_000, eta=4800, seeds=2, known=4),
         torrent(33, 6, 0, state="queuedDL"),
+        torrent(50, 6, 1, state="uploading"),
+        torrent(60, 20, 1, state="uploading"),
+        torrent(61, 4, 1, state="uploading"),
     ]
 
 
@@ -228,13 +339,17 @@ def request(i, kind, tmdb, who, ago, status=2, media=3, seasons=(), tvdb=None):
         "updatedAt": ago,
         "seasons": [{"seasonNumber": n} for n in seasons],
         "media": {"tmdbId": tmdb, "tvdbId": tvdb, "status": media, "status4k": 1},
-        "requestedBy": {"displayName": who},
+        "requestedBy": {"displayName": who, "jellyfinUserId": KID if who == "Ada" else None},
     }
 
 
 def requests():
-    return {
-        "results": [
+    return {"results": [r for r in all_requests() if r["id"] not in GONE["request"]]}
+
+
+def all_requests():
+    return [
+
             request(1, "movie", 101, "Ada", at(hours=3)),
             request(2, "movie", 199, "Ture", at(minutes=12), status=1, media=2),
             request(3, "tv", 301, "Mum", at(hours=20), seasons=[2], tvdb=201),
@@ -251,8 +366,7 @@ def requests():
             request(15, "tv", 305, "Ada", at(days=2), seasons=[1], tvdb=205),
             request(16, "tv", 306, "Ada", at(hours=2), seasons=[1, 2], tvdb=206),
             request(13, "movie", 197, "Ture", at(days=2), status=3, media=1),
-        ]
-    }
+    ]
 
 
 DETAILS = {100 + i: (title, year) for i, title, year, _ in MOVIES}
@@ -317,6 +431,14 @@ GET = {
     "/sonarr/api/v3/wanted/missing": missing_tv,
     "/sonarr/api/v3/history/since": imports_tv,
     "/sonarr/api/v3/health": list,
+    "/sonarr/api/v3/episode": episodes,
+    "/sonarr/api/v3/episodefile": episode_files,
+    "/sonarr/api/v3/history/series": series_history,
+    "/sonarr/api/v3/indexer": indexers,
+    "/radarr/api/v3/moviefile": movie_files,
+    "/radarr/api/v3/history/movie": movie_history,
+    "/radarr/api/v3/indexer": indexers,
+    "/changes": lambda: CHANGES,
     "/radarr/api/v3/queue": radarr_queue,
     "/radarr/api/v3/movie": movies,
     "/radarr/api/v3/wanted/missing": missing_movies,
@@ -347,7 +469,11 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         parts = url.path.split("/")
         if url.path in GET:
-            return self.send(GET[url.path]())
+            get, query = GET[url.path], parse_qs(url.query)
+            takes_query = get in (episodes, episode_files, series_history, movie_history, movie_files, torrents)
+            return self.send(get(query) if takes_query else get())
+        if url.path.startswith("/sonarr/api/v3/series/"):
+            return self.send(next(s for s in series() if s["id"] == int(parts[-1])))
         if url.path == "/jellyfin/System/Logs/Log" and parse_qs(url.query).get("name") == [LOG]:
             return self.send(LOG_TEXT.encode(), "text/plain")
         if "mediacover" in parts:
@@ -365,8 +491,38 @@ class Handler(BaseHTTPRequestHandler):
             if login["Username"] not in ("admin", "kid") or login["Pw"] != login["Username"]:
                 return self.send({}, status=401)
             admin = login["Username"] == "admin"
-            return self.send({"AccessToken": "x", "User": {"Policy": {"IsAdministrator": admin}}})
+            user = {"Id": ADMIN if admin else KID, "Name": login["Username"], "Policy": {"IsAdministrator": admin}}
+            return self.send({"AccessToken": "x", "User": user})
+        if self.path.startswith("/qbittorrent/api/v2/torrents/"):
+            action, form = self.path.split("/")[-1], {k: v[0] for k, v in parse_qs(body.decode()).items()}
+            CHANGES.append([action, form])
+            if action == "delete":
+                GONE["torrent"].add(form["hashes"])
+            if action == "addTags":
+                TAGS[form["hashes"]] = form["tags"]
+            return self.send(b"", "text/plain")
         return self.send({}, status=204 if self.path.endswith("Logout") else 404)
+
+    def change(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
+        path = urlparse(self.path).path
+        kind, last = path.split("/")[-2:]
+        CHANGES.append([f"{self.command} {self.path}", body if kind != "series" else None])
+        return path, kind, last, body
+
+    def do_PUT(self):
+        _, kind, last, body = self.change()
+        if kind == "series":
+            UNMONITORED.update((int(last), s["seasonNumber"]) for s in body["seasons"] if not s["monitored"])
+        self.send({})
+
+    def do_DELETE(self):
+        _, kind, last, body = self.change()
+        if last == "bulk":
+            GONE["file" if kind == "episodefile" else kind].update(body.get("ids") or body["episodeFileIds"])
+        else:
+            GONE[kind].add(int(last))
+        self.send({})
 
     def log_message(self, *_):
         pass

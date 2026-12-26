@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use reqwest::{Client, RequestBuilder, header::HeaderMap};
+use reqwest::{Client, Method, RequestBuilder, header::HeaderMap};
 use serde::de::DeserializeOwned;
 
 use crate::config::Endpoint;
@@ -38,6 +38,23 @@ impl Api {
 
     pub fn request(&self, path: &str) -> RequestBuilder {
         self.client.get(format!("{}{path}", self.base))
+    }
+
+    /// Changes something: with JSON, if there's any to send.
+    pub async fn send(&self, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<(), String> {
+        let mut request = self.client.request(method, format!("{}{path}", self.base));
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(explain)?;
+        response.error_for_status().map(drop).map_err(explain)
+    }
+
+    /// qBittorrent takes forms.
+    pub async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Result<(), String> {
+        let request = self.client.post(format!("{}{path}", self.base)).form(fields);
+        let response = request.send().await.map_err(explain)?;
+        response.error_for_status().map(drop).map_err(explain)
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {

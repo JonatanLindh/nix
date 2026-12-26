@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     future::Future,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -11,15 +12,16 @@ use futures_util::{StreamExt, future::join_all};
 use jiff::{SignedDuration, Timestamp};
 use tokio::{
     sync::{Notify, watch},
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 use crate::{
     Snapshot,
-    config::Config,
+    config::{Config, Removals},
     http::{Api, explain},
     posters::{Poster, PosterImage, Posters},
     raw::{Indexers, Library, Raw, arr, jellyfin, prowlarr, qbittorrent, seerr},
+    remove::User,
     streams, system,
 };
 
@@ -36,14 +38,28 @@ const LOG_START: usize = 512 * 1024;
 /// Polls the services, for as long as the process runs.
 #[derive(Clone)]
 pub struct Collector {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
 }
 
-struct Shared {
-    raw: Mutex<Raw>,
+/// The services that removing something changes.
+pub(crate) struct Apis {
+    pub seerr: Option<Api>,
+    pub sonarr: Option<Api>,
+    pub radarr: Option<Api>,
+    pub qbittorrent: Option<Api>,
+}
+
+pub(crate) struct Shared {
+    pub raw: Mutex<Raw>,
+    pub apis: Apis,
+    pub removals: Removals,
+    /// What people asked to have deleted
+    pub wishes: Option<PathBuf>,
+    /// One at a time
+    pub removing: tokio::sync::Mutex<()>,
     snapshot: watch::Sender<Arc<Snapshot>>,
-    /// Someone started looking.
-    watched: Notify,
+    /// Someone started looking, or something was changed.
+    pub watched: Notify,
     posters: Posters,
     jellyfin: Option<String>,
 }
@@ -68,12 +84,26 @@ impl Collector {
         raw.seerr.used = seerr.is_some();
         raw.sonarr.used = sonarr.is_some();
         raw.radarr.used = radarr.is_some();
+        raw.sonarr_queue.used = sonarr.is_some();
+        raw.radarr_queue.used = radarr.is_some();
         raw.prowlarr.used = prowlarr.is_some();
         raw.torrents.used = qbittorrent.is_some();
         raw.sessions.used = jellyfin.is_some();
         raw.system.used = true;
 
+        let wishes = config.state.as_ref().map(|dir| dir.join("wishes.json"));
+        raw.wishes = wishes.as_deref().map(crate::remove::read_wishes).unwrap_or_default();
+
         let shared = Arc::new(Shared {
+            apis: Apis {
+                seerr: seerr.clone(),
+                sonarr: sonarr.clone(),
+                radarr: radarr.clone(),
+                qbittorrent: qbittorrent.clone(),
+            },
+            removals: config.removals,
+            wishes,
+            removing: tokio::sync::Mutex::new(()),
             snapshot: watch::Sender::new(Arc::new(Snapshot::build(&raw, Timestamp::now()))),
             raw: Mutex::new(raw),
             watched: Notify::new(),
@@ -176,6 +206,13 @@ impl Collector {
                 }
             });
         }
+        if config.removals == Removals::On {
+            let collector = Self { shared: shared.clone() };
+            every(&shared, SLOW, move |_| {
+                let collector = collector.clone();
+                async move { collector.sweep().await }
+            });
+        }
         let config = Arc::new(config);
         every(&shared, SLOW, move |shared| {
             let config = config.clone();
@@ -206,18 +243,20 @@ impl Collector {
         self.shared.posters.get(poster).await
     }
 
-    /// Whether these are a Jellyfin administrator's name and password. The
+    /// Whose Jellyfin name and password these are, if they're right. The
     /// session Jellyfin starts for it is ended again.
-    pub async fn is_jellyfin_admin(&self, name: &str, password: &str) -> Result<bool, String> {
+    pub async fn jellyfin_user(&self, name: &str, password: &str) -> Result<Option<User>, String> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Login {
             access_token: String,
-            user: User,
+            user: Account,
         }
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "PascalCase")]
-        struct User {
+        struct Account {
+            id: String,
+            name: String,
             policy: Policy,
         }
         #[derive(serde::Deserialize)]
@@ -238,7 +277,7 @@ impl Collector {
             .await
             .map_err(explain)?;
         if matches!(response.status().as_u16(), 400 | 401 | 403) {
-            return Ok(false);
+            return Ok(None);
         }
         let login: Login = response
             .error_for_status()
@@ -251,12 +290,16 @@ impl Collector {
             .header("authorization", format!("{DEVICE}, Token=\"{}\"", login.access_token))
             .send()
             .await;
-        Ok(login.user.policy.is_administrator)
+        Ok(Some(User {
+            id: login.user.id,
+            name: login.user.name,
+            admin: login.user.policy.is_administrator,
+        }))
     }
 }
 
 impl Shared {
-    fn update(&self, change: impl FnOnce(&mut Raw)) {
+    pub fn update(&self, change: impl FnOnce(&mut Raw)) {
         // The lock is held until it's sent, so an older one can't come after
         let mut raw = self.raw.lock().unwrap();
         change(&mut raw);
@@ -283,11 +326,8 @@ where
             // Before asking, not to miss someone who comes meanwhile
             let watched = shared.watched.notified();
             ask(shared.clone()).await;
-            if shared.snapshot.receiver_count() > 0 {
-                sleep(pace).await;
-            } else {
-                let _ = timeout(SLOW, watched).await;
-            }
+            let looking = shared.snapshot.receiver_count() > 0;
+            let _ = timeout(if looking { pace } else { SLOW }, watched).await;
         }
     });
 }

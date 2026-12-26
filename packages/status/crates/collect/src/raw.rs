@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 pub use crate::api::*;
 
@@ -52,6 +53,11 @@ impl<T: Default> Default for Answer<T> {
 }
 
 impl<T> Answer<T> {
+    /// There's no good answer to go by, though there should be.
+    pub fn used_but_unknown(&self) -> bool {
+        self.error.is_some() || self.used && !self.asked
+    }
+
     pub fn update(&mut self, answer: Result<T, String>) {
         self.asked = true;
         match answer {
@@ -84,6 +90,18 @@ pub struct Raw {
     /// its ffmpeg command; none where that couldn't be told
     pub tonemaps: HashMap<String, Option<bool>>,
     pub system: Answer<System>,
+    /// What people asked to have deleted, from this app's own file
+    pub wishes: Vec<Wish>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wish {
+    /// Seerr's id
+    pub request: i64,
+    /// None for a film
+    pub season: Option<i64>,
+    pub by: String,
+    pub at: Timestamp,
 }
 
 #[derive(Debug, Clone)]

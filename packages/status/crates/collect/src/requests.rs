@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::{
+    Part,
     downloads::{self, Download, File, Missing, SEARCHING, Stage, Target},
     posters::Poster,
     raw::{Raw, arr, seerr},
@@ -26,6 +27,33 @@ pub struct Request {
     /// Of a show: episodes that are here, of those that are out
     pub episodes: Option<(i64, i64)>,
     pub details: Details,
+    /// Whoever asked: their id in Jellyfin
+    pub owner: Option<String>,
+    /// All of it at once; a show's seasons have their own
+    pub removable: Removable,
+}
+
+/// What may be done to be rid of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removable {
+    No,
+    /// It's on its way, or only asked for
+    Cancel,
+    /// It's here
+    Delete,
+    /// Someone asked for that
+    Wished,
+}
+
+/// Something someone asked to have deleted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wished {
+    pub request: i64,
+    pub part: Part,
+    pub title: String,
+    pub subtitle: String,
+    pub by: String,
+    pub at: Timestamp,
 }
 
 /// What there's more to say of a request.
@@ -45,6 +73,8 @@ pub enum Details {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Season {
+    pub number: i64,
+    pub removable: Removable,
     pub name: String,
     /// Episodes that are here, of those that are out
     pub here: i64,
@@ -61,6 +91,8 @@ pub struct Season {
 pub enum Progress {
     WaitingForApproval,
     Declined,
+    /// Removed again before all of it was here
+    Cancelled,
     /// Not out yet, and no telling when
     NotOut,
     /// A film that's in cinemas, with no date for when it can be had at home
@@ -88,7 +120,7 @@ pub enum Progress {
 
 impl Progress {
     pub fn is_done(&self) -> bool {
-        matches!(self, Self::Ready | Self::UpToDate(_) | Self::Declined)
+        matches!(self, Self::Ready | Self::UpToDate(_) | Self::Declined | Self::Cancelled)
     }
 }
 
@@ -132,14 +164,18 @@ pub fn requests(raw: &Raw, now: Timestamp) -> Vec<Request> {
                 .unwrap_or_default();
             Some(Request {
                 id: request.id,
-                title: details.title.unwrap_or_else(|| "Something new".to_owned()),
+                title: title(raw, request),
                 subtitle: if request.kind == "tv" {
-                    seasons(request.seasons.iter().map(|s| s.season_number))
+                    let numbers = || request.seasons.iter().map(|s| s.season_number);
+                    let left = seasons(numbers().filter(|n| !is_cancelled(raw, request, *n)));
+                    if left.is_empty() { seasons(numbers()) } else { left }
                 } else {
                     let date = details.release_date.unwrap_or_default();
                     date.split('-').next().unwrap_or_default().to_owned()
                 },
                 by: request.requested_by.as_ref().and_then(name),
+                owner: request.requested_by.as_ref().and_then(|u| u.jellyfin_user_id.clone()),
+                removable: removable(raw, request, &progress),
                 at: request.created_at,
                 poster: library_poster(raw, request).or_else(|| Poster::tmdb(details.poster_path.as_deref()?)),
                 details: details_of(raw, request, &progress, &downloads, &missing, now),
@@ -169,15 +205,81 @@ fn find_movie<'a>(raw: &'a Raw, request: &seerr::Request) -> Option<&'a arr::Mov
     raw.radarr.data.items.iter().find(|m| m.tmdb_id == Some(id))
 }
 
-fn find_series<'a>(raw: &'a Raw, request: &seerr::Request) -> Option<&'a arr::Series> {
+pub(crate) fn title(raw: &Raw, request: &seerr::Request) -> String {
+    let details = request
+        .media
+        .tmdb_id
+        .and_then(|id| raw.details.get(&(request.kind.clone(), id)));
+    let title = details.and_then(|d| d.title.clone());
+    title.unwrap_or_else(|| "Something new".to_owned())
+}
+
+/// All of it at once: a film, or a show Sonarr doesn't have.
+fn removable(raw: &Raw, request: &seerr::Request, progress: &Progress) -> Removable {
+    if matches!(progress, Progress::Declined | Progress::Cancelled) {
+        return Removable::No;
+    }
+    if *progress == Progress::WaitingForApproval {
+        return Removable::Cancel;
+    }
+    let is_known = if request.kind == "tv" {
+        if find_series(raw, request).is_some() {
+            return Removable::No;
+        }
+        false
+    } else {
+        find_movie(raw, request).is_some()
+    };
+    match progress {
+        // From elsewhere: Radarr can't delete it
+        Progress::Ready if !is_known => Removable::No,
+        Progress::Ready if is_wished(raw, request, None) => Removable::Wished,
+        Progress::Ready => Removable::Delete,
+        _ => Removable::Cancel,
+    }
+}
+
+fn is_wished(raw: &Raw, request: &seerr::Request, season: Option<i64>) -> bool {
+    raw.wishes.iter().any(|w| (w.request, w.season) == (request.id, season))
+}
+
+/// A season that isn't wanted any more, with nothing of it here.
+fn is_cancelled(raw: &Raw, request: &seerr::Request, number: i64) -> bool {
+    let season = find_series(raw, request).and_then(|s| s.seasons.iter().find(|s| s.season_number == number));
+    season.is_some_and(|s| !s.monitored && s.statistics.episode_file_count == 0)
+}
+
+/// What people asked to have deleted, of what's still there.
+pub fn wishes(raw: &Raw) -> Vec<Wished> {
+    let wishes = raw.wishes.iter().filter_map(|wish| {
+        let request = raw.seerr.data.iter().find(|r| r.id == wish.request)?;
+        if wish.season.is_some_and(|n| is_cancelled(raw, request, n)) {
+            return None;
+        }
+        Some(Wished {
+            request: wish.request,
+            part: wish.season.map_or(Part::All, Part::Season),
+            title: title(raw, request),
+            subtitle: wish.season.map(downloads::season_name).unwrap_or_default(),
+            by: wish.by.clone(),
+            at: wish.at,
+        })
+    });
+    wishes.collect()
+}
+
+pub(crate) fn is_same_series(series: &arr::Series, request: &seerr::Request) -> bool {
     let media = &request.media;
     let same = |ours: Option<i64>, theirs: Option<i64>| ours.is_some_and(|id| id > 0) && ours == theirs;
-    let mut series = raw.sonarr.data.items.iter();
-    series.find(|s| same(s.tvdb_id, media.tvdb_id) || same(s.tmdb_id, media.tmdb_id))
+    same(series.tvdb_id, media.tvdb_id) || same(series.tmdb_id, media.tmdb_id)
+}
+
+fn find_series<'a>(raw: &'a Raw, request: &seerr::Request) -> Option<&'a arr::Series> {
+    raw.sonarr.data.items.iter().find(|s| is_same_series(s, request))
 }
 
 /// Seerr falls back to the e-mail address, which isn't for everyone to see.
-fn name(user: &seerr::User) -> Option<String> {
+pub(crate) fn name(user: &seerr::User) -> Option<String> {
     let name = user.display_name.as_deref()?.trim();
     let name = name.split('@').next().unwrap_or_default();
     (!name.is_empty()).then(|| name.to_owned())
@@ -201,7 +303,10 @@ fn details_of(
     missing: &[Missing],
     now: Timestamp,
 ) -> Details {
-    if matches!(progress, Progress::WaitingForApproval | Progress::Declined) {
+    if matches!(
+        progress,
+        Progress::WaitingForApproval | Progress::Declined | Progress::Cancelled
+    ) {
         return Details::None;
     }
     if request.kind != "tv" {
@@ -226,7 +331,8 @@ fn details_of(
     let Some(series) = find_series(raw, request) else {
         return Details::None;
     };
-    let wanted = |number: i64| request.seasons.iter().any(|s| s.season_number == number);
+    let wanted =
+        |number: i64| request.seasons.iter().any(|s| s.season_number == number) && !is_cancelled(raw, request, number);
     let mut seasons: Vec<_> = series.seasons.iter().filter(|s| wanted(s.season_number)).collect();
     // Specials (0) last
     seasons.sort_by_key(|s| (s.season_number == 0, s.season_number));
@@ -241,7 +347,16 @@ fn details_of(
         let (stuck, coming) = (names(&stuck), (names(&fine), downloading(fine.into_iter())));
         let missing = missing.iter().find(|m| m.target == target);
         let stats = &season.statistics;
+        let number = season.season_number;
         Season {
+            number,
+            removable: if stats.episode_count == 0 || stats.episode_file_count < stats.episode_count {
+                Removable::Cancel
+            } else if is_wished(raw, request, Some(number)) {
+                Removable::Wished
+            } else {
+                Removable::Delete
+            },
             name: downloads::season_name(season.season_number),
             here: stats.episode_file_count.min(stats.episode_count),
             out: stats.episode_count,
@@ -302,8 +417,12 @@ fn show(
         };
         return (progress, None);
     };
-    let wanted = |number: i64| request.seasons.iter().any(|s| s.season_number == number);
+    let asked = |number: i64| request.seasons.iter().any(|s| s.season_number == number);
+    let wanted = |number: i64| asked(number) && !is_cancelled(raw, request, number);
     let seasons: Vec<_> = series.seasons.iter().filter(|s| wanted(s.season_number)).collect();
+    if seasons.is_empty() && series.seasons.iter().any(|s| asked(s.season_number)) {
+        return (Progress::Cancelled, None);
+    }
     let sum =
         |of: fn(&crate::raw::arr::SeasonStatistics) -> i64| seasons.iter().map(|s| of(&s.statistics)).sum::<i64>();
     let out = sum(|s| s.episode_count);
@@ -579,6 +698,51 @@ mod tests {
 
         let unaired = json!([season(1, 0, 0, 8), season(2, 0, 0, 0)]);
         assert_eq!(show_progress(unaired, json!([])), (Progress::FirstEpisode(next), None));
+    }
+
+    #[test]
+    fn a_cancelled_season_is_gone_from_the_request() {
+        let mut cancelled = season(2, 0, 0, 10);
+        cancelled["monitored"] = json!(false);
+        let mut raw = Raw::default();
+        raw.seerr.data = vec![
+            serde_json::from_value(json!({
+                "id": 1, "type": "tv", "status": 2, "createdAt": "2026-12-26T10:00:00Z",
+                "seasons": [{ "seasonNumber": 1 }, { "seasonNumber": 2 }], "media": { "tvdbId": 22, "status": 3 },
+                "requestedBy": { "displayName": "Ada", "jellyfinUserId": "abc" }
+            }))
+            .unwrap(),
+        ];
+        let mut series = json!([{ "id": 7, "tvdbId": 22, "seasons": [season(1, 8, 8, 8), cancelled.clone()] }]);
+        raw.sonarr.data.items = serde_json::from_value(series.clone()).unwrap();
+        raw.wishes = serde_json::from_value(json!([
+            { "request": 1, "season": 1, "by": "Ada", "at": "2026-12-26T11:00:00Z" },
+            { "request": 1, "season": 2, "by": "Ada", "at": "2026-12-26T11:00:00Z" },
+            { "request": 9, "season": null, "by": "Ada", "at": "2026-12-26T11:00:00Z" },
+        ]))
+        .unwrap();
+        let request = one(&raw);
+        assert_eq!(
+            (request.subtitle.as_str(), &request.progress),
+            ("Season 1", &Progress::Ready)
+        );
+        assert_eq!(
+            (request.owner.as_deref(), request.removable),
+            (Some("abc"), Removable::No)
+        );
+        let Details::Show(seasons) = request.details else {
+            panic!("a show has seasons")
+        };
+        assert_eq!((seasons.len(), seasons[0].removable), (1, Removable::Wished));
+        // Only of what's still there
+        assert_eq!(
+            wishes(&raw).iter().map(|w| w.part).collect::<Vec<_>>(),
+            [Part::Season(1)]
+        );
+
+        series[0]["seasons"] = json!([cancelled]);
+        raw.sonarr.data.items = serde_json::from_value(series).unwrap();
+        assert_eq!(one(&raw).progress, Progress::Cancelled);
     }
 
     #[test]

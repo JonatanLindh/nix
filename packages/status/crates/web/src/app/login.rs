@@ -1,4 +1,4 @@
-//! Logging in with a Jellyfin administrator's account.
+//! Logging in with a Jellyfin account.
 
 use collect::Collector;
 use serde::Deserialize;
@@ -35,7 +35,7 @@ struct Input {
 #[page]
 pub async fn login(cx: &Cx) -> Result<impl View> {
     let error = query_params::<Query>(cx)?.error.as_deref().map(|error| match error {
-        "wrong" => "That isn't an administrator's name and password.",
+        "wrong" => "That isn't the name and password of a Jellyfin account.",
         "wait" => "Too many wrong passwords. Try again in five minutes.",
         _ => "Jellyfin can't be asked right now. Try again in a moment.",
     });
@@ -52,7 +52,7 @@ pub async fn login(cx: &Cx) -> Result<impl View> {
             </h1>
             <div class="space-y-4 rounded-lg border border-line-strong bg-panel p-5">
                 <p class="text-sm text-muted">
-                    "With a Jellyfin administrator's account."
+                    "With your Jellyfin account, to cancel what you asked for or to have it deleted."
                 </p>
                 if let Some(error) = error {
                     <p role="alert" class="text-sm text-bad">(error)</p>
@@ -92,17 +92,28 @@ async fn submit(cx: &Cx, Form(input): Form<Input>) -> Result<SeeOther> {
         return back("wait");
     }
     match context::<Collector>(cx)
-        .is_jellyfin_admin(&input.name, &input.password)
+        .jellyfin_user(&input.name, &input.password)
         .await
     {
-        Ok(true) => {
-            auth::log_in(cx).await?;
-            Ok(see_other(href!(admin::overview).resolve(cx)))
+        Ok(Some(user)) => {
+            let admin = user.admin;
+            auth::log_in(cx, user).await?;
+            Ok(see_other(if admin {
+                href!(admin::overview).resolve(cx)
+            } else {
+                href!(super::home).resolve(cx)
+            }))
         }
-        Ok(false) => {
+        Ok(None) => {
             failures.add();
             back("wrong")
         }
         Err(_) => back("jellyfin"),
     }
+}
+
+#[route(POST "/log-out")]
+pub async fn log_out(cx: &Cx) -> Result<SeeOther> {
+    auth::log_out(cx).await?;
+    Ok(see_other(href!(super::home).resolve(cx)))
 }

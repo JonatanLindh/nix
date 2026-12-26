@@ -4,13 +4,22 @@
 #
 #   (<services/status> {
 #     disks.media = "/srv/storage/media";  # shown with their free space
+#     removals = "on";  # default "list"
 #   })
 #
 # At https://status.<host>.<domain>, through services/proxy alone: its login
 # cookie needs HTTPS. It asks the services on this host that are enabled
-# (services/arr, services/jellyfin) with their API keys from sops, and only
-# reads from them; what it knows is in memory. Of systemd it asks how their
+# (services/arr, services/jellyfin) with their API keys from sops; what it
+# knows is in memory. Of systemd it asks how their
 # units are, and of the VPN what vpn-watchdog last wrote.
+#
+# Whoever logs in with their Jellyfin account can cancel what they asked for,
+# and ask to have deleted what's here (kept in /var/lib/status), which an
+# administrator does. That removes it from Sonarr or Radarr, Seerr and
+# qBittorrent; but torrents of an indexer with a seeding time of its own
+# (Prowlarr → the indexer → Seed Time) seed for that long first. With
+# `removals` = "list" it only says what would go, on the page and in the log
+# (`journalctl -u status -g removal`); "off" has none of it.
 #
 # Seerr makes its own API key: `just seerr-key-set` puts it into
 # secrets/arr.yaml, and until then there are no requests to see. Do it again
@@ -31,6 +40,7 @@
   den.aspects.services.status =
     {
       disks ? { },
+      removals ? "list",
     }:
     {
       name = "status";
@@ -110,6 +120,7 @@
                 "arr-wiring"
                 "recyclarr"
               ]);
+              STATUS_REMOVALS = removals;
               STATUS_DISKS = toString (lib.mapAttrsToList (name: path: "${name}=${path}") disks);
             }
             // lib.mapAttrs' (app: lib.nameValuePair "${lib.toUpper app}_URL") urls
@@ -128,6 +139,8 @@
               RestartSec = 5;
 
               DynamicUser = true;
+              StateDirectory = "status";
+              StateDirectoryMode = "0700";
               CapabilityBoundingSet = "";
               NoNewPrivileges = true;
               PrivateDevices = true;

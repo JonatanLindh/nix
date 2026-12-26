@@ -16,6 +16,9 @@ pub struct Endpoint {
 /// - `STATUS_SERVICES`, `STATUS_JOBS`: systemd units, by spaces: services
 ///   should be running, jobs only not have failed
 /// - `STATUS_DISKS`: `name=path`, by spaces
+/// - `STATUS_REMOVALS`: "on", "list" (say what would go, and change nothing)
+///   or "off"; and systemd's `$STATE_DIRECTORY`, for what people asked to have
+///   deleted
 /// - `STATUS_VPN_FILE`: what vpn-watchdog writes (services/arr)
 #[derive(Debug, Clone, Default)]
 pub struct Config {
@@ -29,6 +32,17 @@ pub struct Config {
     pub jobs: Vec<String>,
     pub disks: Vec<(String, PathBuf)>,
     pub vpn_file: Option<PathBuf>,
+    pub removals: Removals,
+    pub state: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Removals {
+    #[default]
+    Off,
+    /// Say what would go, and change nothing
+    List,
+    On,
 }
 
 impl Config {
@@ -48,6 +62,13 @@ impl Config {
                 .map(|(name, path)| (name.to_owned(), path.into()))
                 .collect(),
             vpn_file: env::var_os("STATUS_VPN_FILE").map(Into::into),
+            removals: match env::var("STATUS_REMOVALS").as_deref() {
+                Ok("on") => Removals::On,
+                Ok("list") => Removals::List,
+                Ok("off" | "") | Err(_) => Removals::Off,
+                Ok(other) => return Err(format!("STATUS_REMOVALS is on, list or off, not {other}")),
+            },
+            state: env::var_os("STATE_DIRECTORY").map(Into::into),
         })
     }
 }

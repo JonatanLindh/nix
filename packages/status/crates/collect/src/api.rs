@@ -72,6 +72,7 @@ pub mod seerr {
     #[serde(default, rename_all = "camelCase")]
     pub struct User {
         pub display_name: Option<String>,
+        pub jellyfin_user_id: Option<String>,
     }
 
     /// A film's or a show's page: films have a title, shows a name.
@@ -103,6 +104,7 @@ pub mod arr {
         pub id: i64,
         pub series_id: Option<i64>,
         pub movie_id: Option<i64>,
+        pub episode_id: Option<i64>,
         pub season_number: Option<i64>,
         pub episode: Option<Episode>,
         pub title: Option<String>,
@@ -150,6 +152,10 @@ pub mod arr {
     #[derive(Debug, Clone, Default, Deserialize)]
     #[serde(default, rename_all = "camelCase")]
     pub struct Episode {
+        pub id: i64,
+        /// 0 without one
+        pub episode_file_id: i64,
+        pub monitored: bool,
         pub series_id: i64,
         pub season_number: i64,
         pub episode_number: i64,
@@ -178,6 +184,8 @@ pub mod arr {
     #[serde(default, rename_all = "camelCase")]
     pub struct Season {
         pub season_number: i64,
+        #[serde(deserialize_with = "or_default")]
+        pub monitored: bool,
         #[serde(deserialize_with = "or_default")]
         pub statistics: SeasonStatistics,
     }
@@ -229,6 +237,54 @@ pub mod arr {
         pub episode: Option<Episode>,
     }
 
+    /// Something that happened to an episode or a film, from its history.
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Event {
+        pub id: i64,
+        #[serde(deserialize_with = "time")]
+        pub date: Option<Timestamp>,
+        /// "grabbed", "downloadFolderImported", "episodeFileDeleted", …
+        #[serde(deserialize_with = "or_default")]
+        pub event_type: String,
+        pub download_id: Option<String>,
+        pub episode_id: Option<i64>,
+        #[serde(deserialize_with = "or_default")]
+        pub data: EventData,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default)]
+    pub struct EventData {
+        pub indexer: Option<String>,
+    }
+
+    /// An episode's or a film's file.
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct MediaFile {
+        pub id: i64,
+        pub size: i64,
+        #[serde(deserialize_with = "time")]
+        pub date_added: Option<Timestamp>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Indexer {
+        #[serde(deserialize_with = "or_default")]
+        pub name: String,
+        #[serde(deserialize_with = "or_default")]
+        pub fields: Vec<Field>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Field {
+        pub name: String,
+        pub value: serde_json::Value,
+    }
+
     #[derive(Debug, Clone, Default, Deserialize)]
     #[serde(default)]
     pub struct Health {
@@ -269,8 +325,14 @@ pub mod qbittorrent {
     #[serde(default)]
     pub struct Torrent {
         pub hash: String,
+        pub name: String,
         pub state: String,
+        /// "one, two"
+        pub tags: String,
         pub size: i64,
+        /// Bytes, and seconds
+        pub downloaded: i64,
+        pub seeding_time: i64,
         pub progress: f64,
         /// Bytes a second
         pub dlspeed: i64,

@@ -1,25 +1,20 @@
 //! The pages of whoever looks after the server, as tabs on one panel.
 
-use collect::{Snapshot, health::Attention};
+use collect::{Snapshot, health::Attention, requests::Wished};
 use jiff::Timestamp;
 use topcoat::{
     Result,
     context::Cx,
     icon::icon,
-    router::{
-        Slot,
-        error::{SeeOther, see_other},
-        href, layout, page,
-        request::uri,
-        route,
-    },
+    router::{Slot, href, layout, page, request::uri},
     view::{View, attributes, class, component, view},
 };
 
-use super::{Section, live_section, tab};
+use super::{Section, live_section, removal, tab};
 use crate::{
     auth, icons,
     parts::{BUTTON, Tone, bar, free, heading, level_icon},
+    words,
 };
 
 pub mod downloads;
@@ -60,11 +55,6 @@ async fn tabs(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                     open: path == "/admin/health"
                 )
             </nav>
-            <form method="post" action=(href!(log_out)) class="mb-2 shrink-0">
-                <button class=(BUTTON) title="Log out">
-                    icon(data: icons::LOG_OUT, size: 15, label: "Log out")
-                </button>
-            </form>
         </div>
         <div class="overflow-hidden rounded-xl border border-line-strong bg-panel">
             (slot)
@@ -76,12 +66,6 @@ async fn tabs(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
 pub async fn overview(cx: &Cx) -> Result<impl View> {
     auth::require_admin(cx).await?;
     Ok(view! { live_section(section: Section::Overview) })
-}
-
-#[route(POST "./log-out")]
-async fn log_out(cx: &Cx) -> Result<SeeOther> {
-    auth::log_out(cx).await?;
-    Ok(see_other(href!(super::home).resolve(cx)))
 }
 
 #[component]
@@ -114,6 +98,20 @@ pub async fn overview_content(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -> R
                         </ul>
                     }
                 </section>
+                if !snapshot.wishes.is_empty() {
+                    <section class=(section)>
+                        heading(
+                            symbol: icons::TRASH,
+                            title: "Asked to be deleted",
+                            count: Some(snapshot.wishes.len())
+                        )
+                        <ul class="space-y-3">
+                            for wish in &snapshot.wishes {
+                                wish_row(wish: wish, now: now)
+                            }
+                        </ul>
+                    </section>
+                }
                 <section class=(section)>
                     heading(
                         symbol: icons::DOWNLOAD,
@@ -187,6 +185,29 @@ pub async fn overview_content(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -> R
                 }
             </div>
         </div>
+    })
+}
+
+#[component]
+async fn wish_row(cx: &Cx, wish: &Wished, now: Timestamp) -> Result<impl View> {
+    Ok(view! {
+        <li class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+                <p>
+                    (&wish.title)
+                    <span class="ml-2 text-muted">(&wish.subtitle)</span>
+                </p>
+                <p class="text-sm text-muted">
+                    (format!("{} is done with it, {}", wish.by, words::ago(wish.at, now)))
+                </p>
+            </div>
+            <a
+                href=(removal::address(wish.request, wish.part))
+                class=(class!(BUTTON, "shrink-0"))
+            >
+                "Look at it"
+            </a>
+        </li>
     })
 }
 

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use collect::{Collector, Poster};
+use collect::{Collector, Poster, Removals};
 use jiff::Timestamp;
 use topcoat::{
     Result,
@@ -28,6 +28,7 @@ use crate::{
 pub mod admin;
 mod family;
 pub mod login;
+pub mod removal;
 
 const INTER: Font = font! {
     "Inter",
@@ -79,6 +80,7 @@ pub fn router(collector: Collector) -> Router {
 #[layout]
 async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     let links = context::<Links>(cx).clone();
+    let user = auth::user(cx).await?;
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -107,6 +109,24 @@ async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                             "Status"
                         </a>
                         <nav class="ml-auto flex items-center gap-2">
+                            if let Some(user) = user {
+                                <form method="post" action=(href!(login::log_out))>
+                                    <button
+                                        class=(BUTTON)
+                                        title=(format!("Log out {}", user.name))
+                                    >
+                                        icon(data: icons::LOG_OUT, size: 15, label: "Log out")
+                                    </button>
+                                </form>
+                            } else {
+                                <a
+                                    href=(href!(login::login))
+                                    class=(BUTTON)
+                                    title="Log in"
+                                >
+                                    icon(data: icons::LOG_IN, size: 15, label: "Log in")
+                                </a>
+                            }
                             if let Some(jellyfin) = links.jellyfin {
                                 <a href=(jellyfin) class=(BUTTON)>
                                     icon(data: icons::PLAY, size: 15)
@@ -171,6 +191,11 @@ pub async fn live_section(cx: &Cx, section: Section) -> Result<impl View> {
                     <p class="py-10 text-center text-muted">"Logged out."</p>
                 };
             }
+            let user = if collector.removals() == Removals::Off {
+                None
+            } else {
+                auth::user(cx).await?
+            };
             let now = Timestamp::now();
             let snapshot = match &mut changes {
                 Some(changes) => changes.borrow_and_update().clone(),
@@ -186,6 +211,7 @@ pub async fn live_section(cx: &Cx, section: Section) -> Result<impl View> {
                         }
                         Section::Family => family::requests_and_recent(
                             snapshot: &snapshot,
+                            user: user.as_ref(),
                             now: now
                         ),
                         Section::Overview => admin::overview_content(

@@ -16,5 +16,6 @@ done
 export STATUS_VPN_FILE=$tmp/vpn STATUS_DISKS="media=/ system=/boot"
 export STATUS_SERVICES="systemd-journald" STATUS_JOBS="systemd-tmpfiles-clean"
 export STATUS_JELLYFIN_LINK=https://jellyfin.example.org STATUS_SEERR_LINK=https://seerr.example.org
+export STATUS_REMOVALS=${STATUS_REMOVALS:-on} STATE_DIRECTORY=$tmp
 export HOST=127.0.0.1 PORT=4100
 if [ $# -gt 0 ]; then "$@"; else (cd crates/web && topcoat dev); fi

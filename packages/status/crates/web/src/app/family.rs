@@ -1,9 +1,9 @@
 //! The family's page: what was asked for, and what's new.
 
 use collect::{
-    Snapshot,
+    Part, Snapshot, User,
     raw::Service,
-    requests::{Details, Progress, Recent, Request, Season},
+    requests::{Details, Progress, Recent, Removable, Request, Season},
 };
 use jiff::Timestamp;
 use topcoat::{
@@ -13,7 +13,7 @@ use topcoat::{
     view::{View, attributes, class, component, view},
 };
 
-use super::{COLUMNS, Links};
+use super::{COLUMNS, Links, removal};
 use crate::{
     icons,
     parts::{self, Tone, bar, card, empty},
@@ -21,7 +21,12 @@ use crate::{
 };
 
 #[component]
-pub async fn requests_and_recent(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -> Result<impl View> {
+pub async fn requests_and_recent(
+    cx: &Cx,
+    snapshot: &Snapshot,
+    user: Option<&User>,
+    now: Timestamp,
+) -> Result<impl View> {
     let requests = &snapshot.requests;
     let under_way = requests.iter().filter(|r| !r.progress.is_done()).count();
     Ok(view! {
@@ -45,7 +50,7 @@ pub async fn requests_and_recent(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -
                         class="relative py-2 before:absolute before:inset-y-0 before:left-[33px] before:w-px before:bg-line-strong"
                     >
                         for request in requests {
-                            request_row(request: request, now: now)
+                            request_row(request: request, user: user, now: now)
                         }
                     </ol>
                 }
@@ -73,7 +78,8 @@ pub async fn requests_and_recent(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -
 }
 
 #[component]
-async fn request_row(cx: &Cx, request: &Request, now: Timestamp) -> Result<impl View> {
+async fn request_row(cx: &Cx, request: &Request, user: Option<&User>, now: Timestamp) -> Result<impl View> {
+    let user = user.filter(|user| user.may_remove(request.owner.as_deref()));
     let (symbol, tone, status) = status(&request.progress, now);
     let progress = match &request.progress {
         Progress::Downloading { progress, .. } => Some(*progress),
@@ -136,8 +142,14 @@ async fn request_row(cx: &Cx, request: &Request, now: Timestamp) -> Result<impl 
                         watch_link(title: &request.title)
                     }
                 </p>
+                remove_link(
+                    user: user,
+                    request: request.id,
+                    part: Part::All,
+                    removable: request.removable
+                )
                 if request.details != Details::None {
-                    request_details(request: request, now: now)
+                    request_details(request: request, user: user, now: now)
                 }
             </div>
         </li>
@@ -145,7 +157,7 @@ async fn request_row(cx: &Cx, request: &Request, now: Timestamp) -> Result<impl 
 }
 
 #[component]
-async fn request_details(cx: &Cx, request: &Request, now: Timestamp) -> Result<impl View> {
+async fn request_details(cx: &Cx, request: &Request, user: Option<&User>, now: Timestamp) -> Result<impl View> {
     Ok(view! {
         <details id=(format!("request-{}", request.id)) class="mt-1.5 text-sm">
             <summary
@@ -165,6 +177,12 @@ async fn request_details(cx: &Cx, request: &Request, now: Timestamp) -> Result<i
                             <div>
                                 <p class="font-medium">(&season.name)</p>
                                 lines(lines: season_lines(season, now))
+                                remove_link(
+                                    user: user,
+                                    request: request.id,
+                                    part: Part::Season(season.number),
+                                    removable: season.removable
+                                )
                             </div>
                         }
                     }
@@ -179,6 +197,36 @@ async fn request_details(cx: &Cx, request: &Request, now: Timestamp) -> Result<i
                 }
             </div>
         </details>
+    })
+}
+
+/// For whoever asked for it, and administrators.
+#[component]
+async fn remove_link(
+    cx: &Cx,
+    user: Option<&User>,
+    request: i64,
+    part: Part,
+    removable: Removable,
+) -> Result<impl View> {
+    let text = user.and_then(|user| match removable {
+        Removable::No => None,
+        Removable::Cancel => Some("Cancel this"),
+        Removable::Wished if !user.admin => Some("Asked to be deleted"),
+        Removable::Delete if !user.admin => Some("I'm done with this"),
+        Removable::Delete | Removable::Wished => Some("Delete this"),
+    });
+    Ok(view! {
+        if let Some(text) = text {
+            <p class="mt-1 text-sm">
+                <a
+                    href=(removal::address(request, part))
+                    class="text-muted underline decoration-line-strong underline-offset-4 hover:text-ink hover:decoration-ink"
+                >
+                    (text)
+                </a>
+            </p>
+        }
     })
 }
 
@@ -261,6 +309,7 @@ fn status(progress: &Progress, now: Timestamp) -> (IconData, Tone, String) {
     match progress {
         Progress::WaitingForApproval => (icons::CLOCK, Tone::Quiet, "Waiting for approval".to_owned()),
         Progress::Declined => (icons::X, Tone::Quiet, "Not this time".to_owned()),
+        Progress::Cancelled => (icons::X, Tone::Quiet, "Cancelled".to_owned()),
         Progress::NotOut => (icons::CALENDAR_CLOCK, Tone::Quiet, "Not out yet".to_owned()),
         Progress::InCinemas => (icons::CALENDAR_CLOCK, Tone::Quiet, "Only in cinemas so far".to_owned()),
         Progress::OutAtHome(at) => (

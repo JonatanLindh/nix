@@ -3,6 +3,7 @@
 use collect::{
     Snapshot,
     downloads::{Download, File, Missing, Stage},
+    removal::Outgoing,
 };
 use jiff::Timestamp;
 use topcoat::{
@@ -106,6 +107,37 @@ pub async fn content(cx: &Cx, snapshot: &Snapshot, now: Timestamp) -> Result<imp
                 missing_list(snapshot: snapshot, now: now, most: 50)
             </section>
         }
+        if !snapshot.outgoing.is_empty() {
+            <section class="border-t border-line p-5">
+                heading(
+                    symbol: icons::TRASH,
+                    title: "Removed, but still seeding",
+                    count: Some(snapshot.outgoing.len())
+                )
+                <ul class="space-y-3">
+                    for torrent in &snapshot.outgoing {
+                        outgoing_row(torrent: torrent, now: now)
+                    }
+                </ul>
+            </section>
+        }
+    })
+}
+
+#[component]
+async fn outgoing_row(cx: &Cx, torrent: &Outgoing, now: Timestamp) -> Result<impl View> {
+    let until = match (torrent.finished, torrent.until) {
+        (false, _) => "Finishes downloading first".to_owned(),
+        (true, Some(at)) => format!("Until {}", words::date(at, now)),
+        (true, None) => "Until it has seeded enough".to_owned(),
+    };
+    Ok(view! {
+        <li>
+            <p class="font-mono text-[13px] break-all">(&torrent.name)</p>
+            <p class="text-sm text-muted">
+                (format!("{until} · {}", words::bytes(torrent.size.max(0) as u64)))
+            </p>
+        </li>
     })
 }
 
