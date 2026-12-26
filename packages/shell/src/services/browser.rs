@@ -48,6 +48,8 @@ pub const CLASS: &str = "claude-browser";
 pub const IDLE: Duration = Duration::from_secs(10 * 60);
 /// A call this recent counts as working on something; after it, the pill rests.
 const BUSY: Duration = Duration::from_secs(20);
+/// How long the setup waits for a running browser to close.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How often the process table is looked at.
 const TICK: Duration = Duration::from_secs(2);
 /// The Claude extension's native messaging host, as Claude Code installs it for Chrome.
@@ -168,15 +170,31 @@ pub fn launch() {
 }
 
 /// Starts the browser at the extension's page and brings its workspace up: for setting the
-/// profile up (installing the extension, signing in to claude.ai).
+/// profile up (installing the extension, signing in to claude.ai). It starts without DevTools,
+/// closing a browser that has them: with `--remote-debugging-port=0` Chrome tells pages it's
+/// automated (`navigator.webdriver`), and Cloudflare's check on the sign-in never lets you by.
+/// Stop it when done; the next browser call starts it with DevTools again.
 pub fn setup() {
-    if find_browser().is_none() {
+    // Off the calling thread: the running browser takes a moment to close.
+    std::thread::spawn(|| {
+        stop();
+        let started = Instant::now();
+        while find_browser().is_some() {
+            if started.elapsed() > STOP_WAIT {
+                return eprintln!("browser: it didn't close, so it can't be set up");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         change(|m| m.last_call = Some(Instant::now()));
-        if let Err(e) = spawn(&["https://claude.ai/chrome"]) {
+        // The last run's port, which nothing listens on now.
+        let _ = std::fs::remove_file(profile().join("DevToolsActivePort"));
+        if let Err(e) = spawn_with(false, &["https://claude.ai/chrome"]) {
             return eprintln!("browser: can't start it: {e}");
         }
-    }
-    super::hyprland::toggle_special(WORKSPACE);
+        if !super::hyprland::special_shown(WORKSPACE) {
+            super::hyprland::toggle_special(WORKSPACE);
+        }
+    });
 }
 
 /// Closes the browser.
@@ -359,6 +377,11 @@ fn home() -> PathBuf {
 /// the Hyprland config's rule keeps its windows too), with `args` (pages to open, or
 /// `--new-window` and one). With the browser running, Chrome hands them to it and exits.
 fn spawn(args: &[&str]) -> Result<(), String> {
+    spawn_with(true, args)
+}
+
+/// [`spawn`], with or without the DevTools endpoints (see [`setup`]).
+fn spawn_with(devtools: bool, args: &[&str]) -> Result<(), String> {
     let profile = profile();
     std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
     link_native_host(&profile);
@@ -369,11 +392,13 @@ fn spawn(args: &[&str]) -> Result<(), String> {
         // A hidden window is "suspended"; without these Chrome stops painting it.
         "--disable-backgrounding-occluded-windows".into(),
         "--disable-renderer-backgrounding".into(),
-        // The tabs' DevTools endpoints, on a port of Chrome's choosing (`devtools`).
-        "--remote-debugging-port=0".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
     ];
+    if devtools {
+        // The tabs' DevTools endpoints, on a port of Chrome's choosing (`devtools`).
+        argv.push("--remote-debugging-port=0".into());
+    }
     argv.extend(args.iter().map(|a| a.to_string()));
     let command = shell_words(&argv)?;
     super::hyprland::exec(&command, Some(format!("special:{WORKSPACE} silent")));
