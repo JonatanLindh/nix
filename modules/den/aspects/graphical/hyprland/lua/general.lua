@@ -212,6 +212,14 @@ hl.layer_rule({
     no_anim = true,
 })
 
+-- The bar blurs the wallpaper only. The blur reaches past the bar's edge, so windows sliding,
+-- fading in or closing right under it made the whole bar flicker.
+hl.layer_rule({
+    name  = "shell-bar-xray",
+    match = { namespace = "^shell$" },
+    xray  = true,
+})
+
 -- Input devices
 hl.device({
     name = "wacom-intuos-bt-m-pen",
