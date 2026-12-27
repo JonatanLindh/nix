@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::{
+    choose::{App, is_no_upgrade},
     posters::Poster,
     raw::{Raw, arr::Queued, qbittorrent::Torrent},
 };
@@ -77,6 +78,13 @@ impl Download {
     }
 }
 
+/// Which download there's a choice about: see [`crate::choose`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub app: App,
+    pub download: String,
+}
+
 /// One release being downloaded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct File {
@@ -86,6 +94,8 @@ pub struct File {
     pub episode_numbers: Vec<i64>,
     pub stage: Stage,
     pub problem: Option<String>,
+    /// It's here, but what was here before is preferred: someone may choose
+    pub choice: Option<Choice>,
     pub size: i64,
     pub progress: f64,
     pub speed: i64,
@@ -241,6 +251,7 @@ fn file(entries: &[&Queued], torrent: Option<&Torrent>, now: Timestamp) -> File 
         episode_numbers,
         stage,
         problem: problem(entries, torrent, stage, now),
+        choice: choice(entries),
         size: torrent.map(|t| t.size).filter(|s| *s > 0).unwrap_or(size as i64),
         progress: if downloading { progress.clamp(0.0, 1.0) } else { 1.0 },
         speed: torrent.map(|t| t.dlspeed).filter(|_| downloading).unwrap_or_default(),
@@ -281,10 +292,31 @@ fn stage(entry: &Queued, torrent: Option<&Torrent>) -> Stage {
     }
 }
 
+/// Only of one episode or film: of a pack, some may be better and some not.
+fn choice(entries: &[&Queued]) -> Option<Choice> {
+    let [entry] = entries else { return None };
+    let mut reasons = entry.status_messages.iter().flat_map(|m| &m.messages).peekable();
+    reasons.peek()?;
+    if entry.tracked_download_state != "importBlocked" || !reasons.all(|r| is_no_upgrade(r)) {
+        return None;
+    }
+    let app = if entry.movie_id.is_some() {
+        App::Radarr
+    } else {
+        App::Sonarr
+    };
+    let download = entry.download_id.clone()?;
+    Some(Choice { app, download })
+}
+
 fn problem(entries: &[&Queued], torrent: Option<&Torrent>, stage: Stage, now: Timestamp) -> Option<String> {
     let first = entries[0];
     match first.tracked_download_state.as_str() {
         "failed" | "failedPending" => return Some(because("The download failed", entries)),
+        "importBlocked" if let Some(choice) = choice(entries) => {
+            let app = choice.app.name();
+            return Some(format!("{app} prefers the copy that's already here"));
+        }
         "importBlocked" => return Some(because("The import is blocked", entries)),
         "importPending" | "importing"
             if first.tracked_download_status != "ok" && !first.tracked_download_status.is_empty() =>
@@ -542,6 +574,35 @@ mod tests {
         let download = &downloads(&raw, now())[0];
         assert_eq!(download.stage, Stage::Importing);
         assert_eq!(download.problem(), Some("The import is blocked: Not an upgrade"));
+    }
+
+    #[test]
+    fn a_choice_only_when_it_is_no_upgrade() {
+        const LOWER: &str = "Not a Custom Format upgrade for existing episode file(s). New: [A] (1) do not …";
+        let blocked = |messages: &[&str], episodes: std::ops::Range<i64>| {
+            let entries = episodes.map(|n| {
+                let mut entry = pack_entry(n, n);
+                entry["trackedDownloadState"] = json!("importBlocked");
+                entry["statusMessages"] =
+                    json!([{ "title": "Not all of it", "messages": [] }, { "messages": messages }]);
+                entry
+            });
+            let raw = raw(entries.collect(), json!([]));
+            downloads(&raw, now())[0].files[0].clone()
+        };
+        let file = blocked(&[LOWER], 1..2);
+        let choice = Choice {
+            app: App::Sonarr,
+            download: "ABC".into(),
+        };
+        assert_eq!(file.choice, Some(choice));
+        assert_eq!(
+            file.problem.as_deref(),
+            Some("Sonarr prefers the copy that's already here")
+        );
+        assert_eq!(blocked(&[LOWER, "Sample"], 1..2).choice, None);
+        assert_eq!(blocked(&[], 1..2).choice, None);
+        assert_eq!(blocked(&[LOWER], 1..4).choice, None);
     }
 
     #[test]

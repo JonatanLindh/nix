@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# What mediainfo says of the fake services' two files to choose between.
+case ${!#} in
+  */here.mkv) bitrate=8141293 hdr="SMPTE ST 2086" compatible=HDR10 audio=640000 text=en ;;
+  *) bitrate=15030876 hdr="SMPTE ST 2094 App 4" compatible="HDR10+ Profile B" audio=768000 text=el ;;
+esac
+cat <<JSON
+{"media": {"track": [
+  {"@type": "Video", "Format": "HEVC", "Width": "3840", "Height": "1744", "BitRate": "$bitrate",
+   "HDR_Format": "Dolby Vision / $hdr", "HDR_Format_Profile": "dvhe.08 / ", "HDR_Format_Compatibility": "HDR10 / $compatible"},
+  {"@type": "Audio", "Format": "E-AC-3", "Format_Commercial_IfAny": "Dolby Digital Plus with Dolby Atmos",
+   "Channels": "6", "BitRate": "$audio", "Language": "en"},
+  {"@type": "Text", "Language": "sv"}, {"@type": "Text", "Language": "$text"}]}}
+JSON

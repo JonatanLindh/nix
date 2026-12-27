@@ -50,6 +50,14 @@ impl Api {
         response.error_for_status().map(drop).map_err(explain)
     }
 
+    /// Changes something, and says what became of it.
+    pub async fn post<T: DeserializeOwned>(&self, path: &str, body: &serde_json::Value) -> Result<T, String> {
+        let request = self.client.post(format!("{}{path}", self.base)).json(body);
+        let response = request.send().await.map_err(explain)?;
+        let response = response.error_for_status().map_err(explain)?;
+        response.json().await.map_err(explain)
+    }
+
     /// qBittorrent takes forms.
     pub async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Result<(), String> {
         let request = self.client.post(format!("{}{path}", self.base)).form(fields);

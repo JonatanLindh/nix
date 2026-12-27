@@ -9,10 +9,12 @@
 //! Nothing here knows about the web framework.
 
 mod api;
+pub mod choose;
 mod config;
 pub mod downloads;
 pub mod health;
 mod http;
+pub mod media;
 mod poll;
 mod posters;
 pub mod raw;

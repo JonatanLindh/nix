@@ -12,6 +12,7 @@ Anyone can log in as "admin" (password "admin"), an administrator, or as
 
 import datetime
 import json
+import os
 import struct
 import sys
 import zlib
@@ -80,6 +81,10 @@ CHANGES = []
 GONE = {kind: set() for kind in ("request", "series", "movie", "queue", "file", "torrent")}
 UNMONITORED = set()  # (series, season)
 TAGS = {}  # by hash
+REPLACED = set()  # Episodes and films whose file is another one now
+# Where the files to choose between are; dev/mediainfo knows what's in them
+FILES = os.environ.get("FAKE_FILES", "/fake")
+LOWER = "Not a Custom Format upgrade for existing file(s). New: [AMZN] (2280) do not improve on Existing: [HMAX] (2350)"
 # Torrents of what's here, by (series, season): hash, indexer
 SOURCES = {(1, 2): ("HASH50", PRIVATE), (6, 1): ("HASH60", "Example Tracker"), (6, 2): ("HASH61", PRIVATE)}
 
@@ -87,6 +92,43 @@ SOURCES = {(1, 2): ("HASH50", PRIVATE), (6, 1): ("HASH60", "Example Tracker"), (
 def episode_id(series, season, number):
     """Its file's id too."""
     return series * 10000 + season * 100 + number
+
+
+def file_id(item):
+    return item + 500_000 if item in REPLACED else item
+
+
+def stored(item):
+    name = "new.mkv" if item in REPLACED else "here.mkv"
+    return {"id": file_id(item), "path": f"{FILES}/{name}", "size": 4 * GB, "customFormatScore": 2350}
+
+
+def importable(download, **what):
+    return [
+        {
+            "path": f"{FILES}/new.mkv",
+            "size": 7 * GB,
+            "quality": {"quality": {"id": 18}, "revision": {"version": 2}},
+            "languages": [{"id": 1}],
+            "releaseGroup": "GROUP",
+            "indexerFlags": 0,
+            "customFormatScore": 2280,
+            "downloadId": download,
+            "rejections": [{"reason": LOWER, "type": "permanent"}],
+        }
+        | what
+    ]
+
+
+def importable_tv(query):
+    item = episode_id(4, 1, 5)
+    episode = {"id": item, "episodeNumber": 5, "seasonNumber": 1, "episodeFileId": file_id(item)}
+    download = query["downloadId"][0]
+    return importable(download, series={"id": 4, "originalLanguage": {"id": 1, "name": "English"}}, episodes=[episode], releaseType="singleEpisode") if download == "HASH41" else []
+
+
+def importable_movie(query):
+    return importable("HASH2", movie={"id": 2}) if query["downloadId"][0] == "HASH2" else []
 
 
 def here(series, season, count):
@@ -168,7 +210,7 @@ def episodes(query):
             "seriesId": i,
             "seasonNumber": season,
             "episodeNumber": n,
-            "episodeFileId": episode_id(i, season, n) if n in here(i, season, count) else 0,
+            "episodeFileId": file_id(episode_id(i, season, n)) if n in here(i, season, count) else 0,
             "monitored": (i, season) not in UNMONITORED,
             "airDateUtc": at(days=12) if n <= out else at(days=-3),
         }
@@ -227,7 +269,7 @@ def jellyfin_items(query):
 
 def movie_files(query):
     i = int(query["movieId"][0])
-    return [film_file(i) for m in movies() if m["id"] == i and m.get("hasFile")]
+    return [stored(i) | film_file(i) | {"id": file_id(i)} for m in movies() if m["id"] == i and m.get("hasFile")]
 
 
 def indexers():
@@ -306,7 +348,21 @@ def all_sonarr_queue():
         statusMessages=[{"title": "x", "messages": ["Found matching series via grab history, but release was matched to series by ID"]}],
         episode={"seasonNumber": 1, "episodeNumber": 6},
     )
-    queue = [*pack, *singles, blocked]
+    worse = queued(
+        41,
+        "Harrow.Lane.S01E05.REPACK.2160p.AMZN.WEB-DL.H.265-GROUP",
+        7,
+        1,
+        seriesId=4,
+        seasonNumber=1,
+        indexer=PRIVATE,
+        status="completed",
+        trackedDownloadState="importBlocked",
+        trackedDownloadStatus="warning",
+        statusMessages=[{"title": "x", "messages": [LOWER.replace("file", "episode file")]}],
+        episode={"seasonNumber": 1, "episodeNumber": 5},
+    )
+    queue = [*pack, *singles, blocked, worse]
     return [q | {"episodeId": episode_id(q["seriesId"], q["seasonNumber"], q["episode"]["episodeNumber"])} for q in queue]
 
 
@@ -319,6 +375,8 @@ def all_radarr_queue():
             queued(1, "The.Glass.Harbour.2025.2160p.UHD.BluRay.REMUX.HDR.HEVC.TrueHD.7.1-GROUP", 62, moving(0.34), movieId=1),
             queued(4, "A.Quiet.Orchard.1987.1080p.BluRay.x264-GROUP", 11, 0.08, movieId=4),
             queued(5, "Salt.and.Static.2026.1080p.WEB.H264-GROUP", 8, 1, movieId=5, status="completed", trackedDownloadState="importing"),
+            queued(2, "Paper.Satellites.2024.REPACK.2160p.AMZN.WEB-DL.H.265-GROUP", 7, 1, movieId=2, status="completed", trackedDownloadState="importBlocked",
+                   trackedDownloadStatus="warning", statusMessages=[{"title": "x", "messages": [LOWER.replace("file", "movie file")]}]),
     ]
 
 
@@ -352,6 +410,8 @@ def all_torrents():
         torrent(1, 62, moving(0.34), speed=23_400_000, eta=1740, seeds=14, known=61),
         torrent(4, 11, 0.08, state="stalledDL", seeds=0, known=1, quiet=9 * 3600),
         torrent(5, 8, 1, state="stalledUP"),
+        torrent(2, 7, 1, state="uploading"),
+        torrent(41, 7, 1, state="uploading"),
         torrent(20, 14, moving(0.62), speed=8_100_000, eta=660, seeds=22, known=140),
         torrent(31, 6, moving(0.41), speed=3_200_000, eta=1100, seeds=5, known=9),
         torrent(32, 6, moving(0.12), speed=1_100_000, eta=4800, seeds=2, known=4),
@@ -468,6 +528,10 @@ GET = {
     "/sonarr/api/v3/episodefile": episode_files,
     "/sonarr/api/v3/history/series": series_history,
     "/sonarr/api/v3/indexer": indexers,
+    "/sonarr/api/v3/manualimport": importable_tv,
+    "/sonarr/api/v3/command/1": lambda: {"id": 1, "status": "completed"},
+    "/radarr/api/v3/manualimport": importable_movie,
+    "/radarr/api/v3/command/1": lambda: {"id": 1, "status": "completed"},
     "/radarr/api/v3/moviefile": movie_files,
     "/radarr/api/v3/history/movie": movie_history,
     "/radarr/api/v3/indexer": indexers,
@@ -505,10 +569,24 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.split("/")
         if url.path in GET:
             get, query = GET[url.path], parse_qs(url.query)
-            takes_query = get in (episodes, episode_files, series_history, movie_history, movie_files, jellyfin_items, torrents)
+            takes_query = get in (
+                episodes,
+                episode_files,
+                series_history,
+                movie_history,
+                movie_files,
+                jellyfin_items,
+                torrents,
+                importable_tv,
+                importable_movie,
+            )
             return self.send(get(query) if takes_query else get())
         if url.path.startswith("/sonarr/api/v3/series/"):
             return self.send(next(s for s in series() if s["id"] == int(parts[-1])))
+        if url.path.startswith("/sonarr/api/v3/episodefile/"):
+            return self.send(stored(int(parts[-1]) % 500_000))
+        if url.path.startswith("/sonarr/api/v3/episode/"):
+            return self.send({"id": int(parts[-1]), "episodeFileId": file_id(int(parts[-1]))})
         if url.path == "/jellyfin/System/Logs/Log" and parse_qs(url.query).get("name") == [LOG]:
             return self.send(LOG_TEXT.encode(), "text/plain")
         if "mediacover" in parts:
@@ -528,6 +606,13 @@ class Handler(BaseHTTPRequestHandler):
             admin = login["Username"] == "admin"
             user = {"Id": ADMIN if admin else KID, "Name": login["Username"], "Policy": {"IsAdministrator": admin}}
             return self.send({"AccessToken": "x", "User": user})
+        if self.path.endswith("/api/v3/command"):
+            command = json.loads(body)
+            CHANGES.append([f"POST {self.path}", command])
+            for file in command["files"]:
+                REPLACED.update(file.get("episodeIds") or [file["movieId"]])
+                GONE["queue"].add(int(file["downloadId"].removeprefix("HASH")))
+            return self.send({"id": 1, "status": "queued"}, status=201)
         if self.path.startswith("/qbittorrent/api/v2/torrents/"):
             action, form = self.path.split("/")[-1], {k: v[0] for k, v in parse_qs(body.decode()).items()}
             CHANGES.append([action, form])

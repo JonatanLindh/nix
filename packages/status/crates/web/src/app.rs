@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub mod admin;
+mod choose;
 mod family;
 pub mod login;
 pub mod removal;

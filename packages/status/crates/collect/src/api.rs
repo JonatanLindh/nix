@@ -177,6 +177,7 @@ pub mod arr {
         pub year: Option<i64>,
         pub tvdb_id: Option<i64>,
         pub tmdb_id: Option<i64>,
+        pub original_language: Option<Language>,
         #[serde(deserialize_with = "time")]
         pub added: Option<Timestamp>,
         #[serde(deserialize_with = "or_default")]
@@ -216,6 +217,7 @@ pub mod arr {
         pub title: String,
         pub year: Option<i64>,
         pub tmdb_id: Option<i64>,
+        pub original_language: Option<Language>,
         #[serde(deserialize_with = "or_default")]
         pub has_file: bool,
         pub movie_file: Option<MediaFile>,
@@ -284,6 +286,64 @@ pub mod arr {
     pub struct MediaInfo {
         /// "DV HDR10"; empty for SDR
         pub video_dynamic_range_type: Option<String>,
+    }
+
+    /// An episode's or a film's file, with where it is.
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct StoredFile {
+        pub id: i64,
+        #[serde(deserialize_with = "or_default")]
+        pub path: String,
+        pub size: i64,
+        pub custom_format_score: Option<i64>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Language {
+        /// In English
+        pub name: Option<String>,
+    }
+
+    /// A downloaded file that could be imported by hand.
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    pub struct Importable {
+        #[serde(deserialize_with = "or_default")]
+        pub path: String,
+        pub folder_name: Option<String>,
+        pub size: i64,
+        pub series: Option<Series>,
+        #[serde(deserialize_with = "or_default")]
+        pub episodes: Vec<Episode>,
+        pub movie: Option<Movie>,
+        pub release_group: Option<String>,
+        /// Handed back as they are
+        pub quality: serde_json::Value,
+        pub languages: serde_json::Value,
+        #[serde(deserialize_with = "or_default")]
+        pub indexer_flags: i64,
+        pub release_type: Option<serde_json::Value>,
+        pub custom_format_score: Option<i64>,
+        #[serde(deserialize_with = "or_default")]
+        pub rejections: Vec<Rejection>,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Rejection {
+        #[serde(deserialize_with = "or_default")]
+        pub reason: String,
+    }
+
+    #[derive(Debug, Clone, Default, Deserialize)]
+    #[serde(default)]
+    pub struct Command {
+        pub id: i64,
+        /// "queued", "started", "completed", "failed", …
+        #[serde(deserialize_with = "or_default")]
+        pub status: String,
     }
 
     #[derive(Debug, Clone, Default, Deserialize)]

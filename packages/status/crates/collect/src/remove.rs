@@ -201,12 +201,12 @@ fn has_season(request: &Request, number: i64) -> bool {
     request.seasons.iter().any(|s| s.season_number == number)
 }
 
-fn used<'a>(api: &'a Option<Api>, name: &str) -> Result<&'a Api, String> {
+pub(crate) fn used<'a>(api: &'a Option<Api>, name: &str) -> Result<&'a Api, String> {
     api.as_ref().ok_or_else(|| format!("{name} isn't set up"))
 }
 
 /// An error from the service it came from.
-async fn ask<T: DeserializeOwned>(name: &str, api: &Api, path: &str) -> Result<T, String> {
+pub(crate) async fn ask<T: DeserializeOwned>(name: &str, api: &Api, path: &str) -> Result<T, String> {
     api.get(path).await.map_err(|e| format!("{name} {e}"))
 }
 
@@ -600,7 +600,7 @@ impl Collector {
         .await
     }
 
-    async fn let_go(&self, torrent: &Leaving) -> Result<(), String> {
+    pub(crate) async fn let_go(&self, torrent: &Leaving) -> Result<(), String> {
         let Some(api) = &self.shared.apis.qbittorrent else {
             return Ok(());
         };

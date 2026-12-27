@@ -8,6 +8,9 @@ The home server's status pages: `/` shows the family how requests are going,
   nothing of the web framework, and has most of the tests.
   Removing things is in two halves: `removal.rs` decides what goes and what
   has to seed first, and `remove.rs` does it.
+  When a download isn't imported because the copy that's here is preferred,
+  `choose.rs` compares the two (`media.rs` reads the files with mediainfo) and
+  goes with either.
 - `crates/web` is the pages, on [Topcoat](https://github.com/tokio-rs/topcoat)
   with Tailwind (`styles.css` has the colours).
 - `dev/fake.py` fakes every service, with something in every state.

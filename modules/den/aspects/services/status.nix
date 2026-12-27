@@ -21,6 +21,10 @@
 # `removals` = "list" it only says what would go, on the page and in the log
 # (`journalctl -u status -g removal`); "off" has none of it.
 #
+# When Sonarr or Radarr won't import a download because it prefers the copy
+# that's here, an administrator can compare the two files and pick one, at
+# /admin/downloads; that's done whatever `removals` is.
+#
 # Seerr makes its own API key: `just seerr-key-set` puts it into
 # secrets/arr.yaml, and until then there are no requests to see. Do it again
 # if it's ever regenerated in Seerr.
@@ -50,6 +54,7 @@
           config,
           host,
           lib,
+          pkgs,
           ...
         }:
         let
@@ -97,8 +102,11 @@
             description = "Status pages";
             wantedBy = [ "multi-user.target" ];
             after = [ "network.target" ];
-            # systemctl
-            path = [ config.systemd.package ];
+            # systemctl; and mediainfo, for what's in two files to choose from
+            path = [
+              config.systemd.package
+              pkgs.mediainfo
+            ];
             environment = {
               HOST = "127.0.0.1";
               PORT = toString port;

@@ -15,9 +15,10 @@ use topcoat::{
 };
 
 use super::{Section, live_section};
+use crate::app::choose;
 use crate::{
     auth, icons,
-    parts::{Tone, bar, empty, fold, heading},
+    parts::{BUTTON, Tone, bar, empty, fold, heading},
     words,
 };
 
@@ -144,7 +145,6 @@ async fn outgoing_row(cx: &Cx, torrent: &Outgoing, now: Timestamp) -> Result<imp
 #[component]
 async fn download_row(cx: &Cx, download: &Download) -> Result<impl View> {
     let (symbol, tone) = look(download);
-    let problem = download.problem().unwrap_or_default().to_owned();
     Ok(view! {
         fold(
             id: format!("download-{}", download.target.key()),
@@ -159,9 +159,6 @@ async fn download_row(cx: &Cx, download: &Download) -> Result<impl View> {
                 }
             </ul>
         )
-        if !problem.is_empty() {
-            <p class="-mt-1 px-4 pb-1 text-sm break-words text-warn">(problem)</p>
-        }
     })
 }
 
@@ -202,6 +199,16 @@ async fn file_row(cx: &Cx, file: &File) -> Result<impl View> {
             <p class="text-sm text-muted">
                 (facts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
             </p>
+            if let Some(problem) = &file.problem {
+                <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <p class="min-w-0 text-sm break-words text-warn">(problem)</p>
+                    if let Some(choice) = &file.choice {
+                        <a href=(choose::address(choice.app, &choice.download)) class=(BUTTON)>
+                            "Compare and choose"
+                        </a>
+                    }
+                </div>
+            }
         </li>
     })
 }

@@ -134,6 +134,22 @@ pub fn is_barely(torrent: &Torrent) -> bool {
     downloaded(torrent) < BARELY
 }
 
+/// What becomes of a torrent nothing needs any more, by how long its indexer
+/// wants it seeded; none if it can't be told which that is.
+pub fn fate(torrent: &Torrent, source: Option<Option<i64>>) -> Fate {
+    let finished = torrent.progress >= 1.0;
+    let stopped = matches!(torrent.state.as_str(), "stoppedUP" | "pausedUP");
+    match source {
+        None => Fate::Unknown,
+        // Stopped by its limits
+        Some(None) if finished && !stopped => Fate::Seed(None),
+        Some(None) => Fate::Remove,
+        Some(Some(minutes)) if torrent.seeding_time >= minutes * 60 => Fate::Remove,
+        Some(Some(minutes)) if is_barely(torrent) => Fate::RemoveIfBarely(minutes),
+        Some(minutes) => Fate::Seed(minutes),
+    }
+}
+
 pub fn plan(facts: &Facts, kind: Kind) -> Plan {
     let imported = |e: &&Event| e.event_type == "downloadFolderImported";
     let gone = |e: &&Event| matches!(e.event_type.as_str(), "episodeFileDeleted" | "movieFileDeleted");
@@ -221,16 +237,9 @@ pub fn plan(facts: &Facts, kind: Kind) -> Plan {
             continue;
         };
         let finished = torrent.progress >= 1.0;
-        let stopped = matches!(torrent.state.as_str(), "stoppedUP" | "pausedUP");
         let fate = match source(hash) {
             _ if of_others || is_needed(hash) => Fate::Shared,
-            None => Fate::Unknown,
-            // Stopped by its limits
-            Some(None) if finished && !stopped => Fate::Seed(None),
-            Some(None) => Fate::Remove,
-            Some(Some(minutes)) if torrent.seeding_time >= minutes * 60 => Fate::Remove,
-            Some(Some(minutes)) if is_barely(torrent) => Fate::RemoveIfBarely(minutes),
-            Some(minutes) => Fate::Seed(minutes),
+            source => fate(torrent, source),
         };
         match fate {
             Fate::Remove | Fate::RemoveIfBarely(_) => {
