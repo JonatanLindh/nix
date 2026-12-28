@@ -34,6 +34,7 @@
       <services/proxy>
       # The NAS's path, so a copy of /var/lib/jellyfin works there
       (<services/jellyfin> { media = "/srv/storage/media"; })
+      <services/jellyfin-remote>
       (<services/audiobookshelf> { media = "/srv/storage/media"; })
       (<services/readmeabook> {
         media = "/srv/storage/media";

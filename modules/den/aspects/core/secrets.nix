@@ -30,6 +30,13 @@ let
         "desktop"
         "nas"
       ];
+    # The addresses let in to Jellyfin from the internet (services/jellyfin-remote)
+    "secrets/jellyfin.yaml" =
+      userKeys
+      ++ hostKeysOf [
+        "desktop"
+        "nas"
+      ];
   };
 in
 {
