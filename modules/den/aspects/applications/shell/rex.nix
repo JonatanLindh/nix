@@ -12,10 +12,10 @@
     # Keeps its own nixpkgs: it needs a newer Rust and Zig than ours may
     # have, and the rex-rune cache only hits with its own pin. A release,
     # not master: master is pushed to the cache best effort, releases always.
-    ##CHECK: github_release_newer(shuv1337/rex-rune, v0.23.1)
+    ##CHECK: github_release_newer(shuv1337/rex-rune, v0.24.0)
     ## Keep this marker, with its tag set to the new release (here and in
     ## the url below), then run `just write-flake`.
-    rex-rune.url = "github:shuv1337/rex-rune/v0.23.1";
+    rex-rune.url = "github:shuv1337/rex-rune/v0.24.0";
   };
 
   den.aspects.applications.shell.rex = {
