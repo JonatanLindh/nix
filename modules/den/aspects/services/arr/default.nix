@@ -125,9 +125,40 @@ let
       base_url = "http://localhost:${toString ports.sonarr}";
       api_key._secret = apiKey "sonarr";
       quality_definition.type = "series";
-      quality_profiles = map profile [
-        webHd
-        web4k
+      quality_profiles = [
+        (profile webHd)
+        # 4K Blu-rays are never grabbed, but rank above WEB, so one picked by
+        # hand isn't replaced by a WEB release. The guide has them below, off
+        # as well; what isn't listed here goes last, off.
+        (
+          profile web4k
+          // {
+            qualities = [
+              {
+                name = "Bluray-2160p Remux";
+                enabled = false;
+              }
+              {
+                name = "Bluray-2160p";
+                enabled = false;
+              }
+              {
+                name = "WEB 2160p";
+                qualities = [
+                  "WEBRip-2160p"
+                  "WEBDL-2160p"
+                ];
+              }
+              {
+                name = "WEB 1080p";
+                qualities = [
+                  "WEBRip-1080p"
+                  "WEBDL-1080p"
+                ];
+              }
+            ];
+          }
+        )
       ];
       custom_format_groups.add = groups [
         "158188097a58d7687dee647e04af0da3" # [Optional] Golden Rule HD
@@ -739,6 +770,9 @@ in
                 locations."/" = {
                   proxyPass = "http://127.0.0.1:${toString port}";
                   proxyWebsockets = true;
+                  # An interactive search answers only once every indexer
+                  # has, which can take longer than the default minute
+                  extraConfig = lib.optionalString (lib.elem name arrApps) "proxy_read_timeout 5m;";
                 };
               }
             ) webUis;
