@@ -14,7 +14,7 @@
     # not master: master is pushed to the cache best effort, releases always.
     ##CHECK: github_release_newer(shuv1337/rex-rune, v0.24.0)
     ## Keep this marker, with its tag set to the new release (here and in
-    ## the url below), then run `just write-flake`.
+    ## the url below).
     rex-rune.url = "github:shuv1337/rex-rune/v0.24.0";
   };
 
